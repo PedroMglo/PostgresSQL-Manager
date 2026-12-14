@@ -49,6 +49,15 @@ def validate_decision(value, policy):
         raise Invalid("Decisão fora da autoridade ou do hash da origem")
     if value["action"] == "revoke" and value["request"]["operation"] != "grant":
         raise Invalid("A revogação v1 é reservada a pedidos DCL")
+    if value["action"] == "adopt" and item["kind"] not in (
+        "database",
+        "schema",
+        "role",
+        "table",
+        "index",
+        "extension",
+    ):
+        raise Invalid("Adoção v1 exige identidade durável com OID")
     return value
 
 
@@ -91,6 +100,10 @@ def verify_decision_graph(decisions):
             approval = approvals.get(sha)
             if approval is None or record | {"action": "approve"} != approval:
                 raise Invalid("Revogação não referencia exatamente a aprovação")
+        if record["action"] == "adopt":
+            expected = {key: value for key, value in record.items() if key != "adoption_sha256"}
+            if approvals.get(sha) != expected | {"action": "approve"}:
+                raise Invalid("Adoção não referencia exatamente a aprovação")
         if record["action"] == "reject" and sha in approvals:
             raise Invalid("Pedido rejeitado e aprovado simultaneamente")
     plan({sha: i["request"] for sha, i in approvals.items()})
@@ -101,7 +114,7 @@ def immutable_changes(base, head):
     for entry in changed.splitlines():
         status, path = entry.split("\t", 1)
         if status != "A" or not re.fullmatch(
-            r"decisions/[0-9a-f]{64}\.(approve|reject|revoke)\.json", path
+            r"decisions/[0-9a-f]{64}\.(approve|reject|revoke|adopt)\.json", path
         ):
             raise Invalid("O registo de decisões só admite adições")
     return [entry.split("\t", 1)[1] for entry in changed.splitlines()]

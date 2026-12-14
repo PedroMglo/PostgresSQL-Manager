@@ -64,6 +64,17 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+def adoption_fingerprint(system_identifier, sha, oid):
+    return digest(
+        {
+            "version": 1,
+            "system_identifier": system_identifier,
+            "request_sha256": sha,
+            "catalog_oid": oid,
+        }
+    )
+
+
 def read(path):
     if not path.is_file() or path.is_symlink():
         raise Invalid("Esperado ficheiro JSON regular")

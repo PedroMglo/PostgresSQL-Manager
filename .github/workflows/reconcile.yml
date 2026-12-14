@@ -27,3 +27,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PGMANAGER_ENABLED: ${{ vars.POSTGRES_MANAGER_ENABLED }}
+          PGMANAGER_ADOPTION_ENABLED: ${{ vars.POSTGRES_ADOPTION_ENABLED }}

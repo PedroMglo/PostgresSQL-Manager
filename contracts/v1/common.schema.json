@@ -2,19 +2,19 @@
   "$defs": {
     "name": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
     },
     "project": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9]{1,19}$"
+      "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
     },
     "digest": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
     },
     "commit": {
       "type": "string",
-      "pattern": "^[0-9a-f]{40}$"
+      "pattern": "^[0-9a-f]{40}(?![\\s\\S])"
     },
     "column": {
       "type": "object",
@@ -27,7 +27,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
         },
         "type": {
           "enum": [
@@ -51,7 +51,7 @@
     "timestamp": {
       "type": "string",
       "format": "date-time",
-      "pattern": "Z$"
+      "pattern": "Z(?![\\s\\S])"
     }
   }
 }

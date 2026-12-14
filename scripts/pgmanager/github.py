@@ -92,15 +92,16 @@ def main_protection(api, repo, snapshot):
         if rule["type"] == "required_status_checks"
         for check in rule["parameters"]["required_status_checks"]
         if rule["parameters"].get("strict_required_status_checks_policy")
-        and check.get("integration_id")
+        and check.get("integration_id") == 15368
     }
     if (
         not any(
             r["parameters"].get("required_approving_review_count", 0) >= 1
             and r["parameters"].get("dismiss_stale_reviews_on_push")
+            and r["parameters"].get("require_code_owner_review")
             for r in reviews
         )
-        or not {"quality", "approval"} <= checks
+        or not {"quality", "approval", "secrets"} <= checks
         or not {"deletion", "non_fast_forward"} <= {r["type"] for r in rules}
     ):
         raise GitHubError(

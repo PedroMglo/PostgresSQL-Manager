@@ -15,11 +15,11 @@
     },
     "project": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9]{1,19}$"
+      "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
     },
     "instance": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
     },
     "resource": {
       "type": "object",
@@ -32,25 +32,25 @@
       "properties": {
         "database": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
         },
         "role": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
         },
         "credential_ref": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_-]{0,79}$"
+          "pattern": "^[a-z][a-z0-9_-]{0,79}(?![\\s\\S])"
         }
       }
     },
     "request_sha256": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
     },
     "receipt_sha256": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
     }
   }
 }

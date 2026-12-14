@@ -81,6 +81,36 @@ def run(dsn):
         values = fixture(digest)
         approvals = {digest(v): {"request": v} for v in values.values()}
         ids = {key: digest(value) for key, value in values.items()}
+        existing = item("database", "existing", {"name": "demo__existing", "connection_limit": 12})
+        existing_sha = digest(existing)
+        native.control.execute(
+            "CREATE DATABASE demo__existing TEMPLATE template0 ENCODING 'UTF8' CONNECTION LIMIT 12"
+        )
+        native.control.execute("REVOKE ALL ON DATABASE demo__existing FROM PUBLIC")
+        with connect(dsn, "demo__existing") as admin:
+            admin.execute("CREATE TABLE public.kept (id int)")
+            admin.execute("INSERT INTO public.kept VALUES (42)")
+        proof = shadow(dsn, system_id, existing)
+        assert proof["match"] and proof["adoption_sha256"]
+        result = reconcile(native, {existing_sha: {"request": existing}}, {}, lambda: None, now=NOW)
+        assert result[existing_sha]["status"] == "DRIFT", result
+        adoption = {
+            existing_sha: {"request": existing, "adoption_sha256": proof["adoption_sha256"]}
+        }
+        result = reconcile(native, adoption, {}, lambda: None, now=NOW)
+        assert result[existing_sha]["status"] == "BLOCKED", result
+        wrong = {existing_sha: adoption[existing_sha] | {"adoption_sha256": "0" * 64}}
+        result = reconcile(native, wrong, {}, lambda: None, now=NOW, allow_adoption=True)
+        assert result[existing_sha]["status"] == "DRIFT", result
+        result = reconcile(native, adoption, {}, lambda: None, now=NOW, allow_adoption=True)
+        assert result[existing_sha]["oid"] == proof["catalog_oid"], result
+        result = reconcile(native, adoption, {}, lambda: None, now=NOW)
+        assert (
+            result[existing_sha]["status"] == "VERIFIED" and not result[existing_sha]["changed"]
+        ), result
+        with connect(dsn, "demo__existing") as admin:
+            assert one(admin, "SELECT id FROM public.kept") == (42,)
+
         stage = item("database", "recovery", {"name": "demo__recovery", "connection_limit": 12})
         calls = 0
 
@@ -133,6 +163,15 @@ def run(dsn):
         assert all(state["status"] == "VERIFIED" for state in result.values()), result
         result = reconcile(native, approvals, {}, lambda: None, now=NOW)
         assert not any(state.get("changed") for state in result.values()), result
+
+        with connect(dsn, "postgres") as admin:
+            admin.execute("GRANT pg_read_all_data TO demo__reader")
+        drift = reconcile(native, approvals, {}, lambda: None, now=NOW)
+        assert drift[ids["reader"]]["status"] == "DRIFT", drift
+        assert drift[ids["reader_member"]]["status"] == "BLOCKED", drift
+        assert drift[ids["other_connect"]]["status"] == "VERIFIED"
+        with connect(dsn, "postgres") as admin:
+            admin.execute("REVOKE pg_read_all_data FROM demo__reader")
 
         expect_denied(lambda: connect(dsn, "demo__data", "other__writer", "fixture-other__writer"))
         expect_denied(lambda: connect(dsn, "demo__data", "demo__reader", "wrong-fixture"))
@@ -205,7 +244,7 @@ def run(dsn):
             )[0]
         print(
             f"PASS: {len(approvals)} contratos, idempotência, dois consumidores, SCRAM, "
-            "dependências, recovery, drift e revogação/expiração"
+            "dependências, adoção, recovery, drift e revogação/expiração"
         )
     finally:
         native.close()

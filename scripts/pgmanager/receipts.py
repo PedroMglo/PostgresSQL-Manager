@@ -28,12 +28,29 @@ def crypto(mode, key, payload, signature=None):
         return result.stdout
 
 
+def preflight_key(key):
+    der = subprocess.run(
+        ["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"],
+        capture_output=True,
+        timeout=10,
+    )
+    if (
+        der.returncode
+        or len(der.stdout) != 44
+        or not der.stdout.startswith(bytes.fromhex("302a300506032b6570032100"))
+    ):
+        raise Invalid("A chave de assinatura deve ser Ed25519")
+
+
 def sign(key, payload):
     validate(payload, "receipt")
-    return {
+    preflight_key(key)
+    envelope = {
         "payload": payload,
         "signature": base64.b64encode(crypto("-sign", key, canonical(payload))).decode(),
     }
+    validate(envelope, "signed_receipt")
+    return envelope
 
 
 def verify(envelope, key, binding, expected_revision, *, now=None):
@@ -97,6 +114,8 @@ def payload(sha, grant, state, policy, revision, run, now):
         "resource": {"kind": item["kind"], **identity},
         "run": run,
     }
+    if "adoption_commit" in grant:
+        value["adoption_commit"] = grant["adoption_commit"]
     if "expires_at" in item:
         value["expires_at"] = item["expires_at"]
     return value

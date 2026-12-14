@@ -17,12 +17,13 @@
       "enum": [
         "approve",
         "revoke",
-        "reject"
+        "reject",
+        "adopt"
       ]
     },
     "request_sha256": {
       "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
     },
     "issue": {
       "type": "integer",
@@ -39,20 +40,43 @@
       "properties": {
         "repository": {
           "type": "string",
-          "pattern": "^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$"
+          "pattern": "^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+(?![\\s\\S])"
         },
         "commit": {
           "type": "string",
-          "pattern": "^[0-9a-f]{40}$"
+          "pattern": "^[0-9a-f]{40}(?![\\s\\S])"
         },
         "path": {
           "type": "string",
-          "pattern": "^requests/[a-z][a-z0-9_]{0,62}/[a-z][a-z0-9_]{0,62}\\.json$"
+          "pattern": "^requests/[a-z][a-z0-9_]{0,62}/[a-z][a-z0-9_]{0,62}\\.json(?![\\s\\S])"
         }
       }
     },
     "request": {
       "type": "object"
+    },
+    "adoption_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    }
+  },
+  "if": {
+    "properties": {
+      "action": {
+        "const": "adopt"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "adoption_sha256"
+    ]
+  },
+  "else": {
+    "not": {
+      "required": [
+        "adoption_sha256"
+      ]
     }
   }
 }

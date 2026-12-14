@@ -39,9 +39,16 @@ escrita dlt/dbt e de leitura. As aplicações dlt e dbt não são dependências 
    Match indica equivalência dos campos suportados e a observação privada inclui
    OID. Compare também ACLs existentes, sessões e autenticação.
 3. Reveja a preservação de owners, dados, ACLs, HBA, certificados e credenciais.
-   Uma adoção dos OIDs exige decisão explícita com referência revisto e um
-   mecanismo de registo de adoção autorizado. O executor recusa recursos
-   preexistentes sem esse registo.
+   Para um recurso durável com match confirmado, use a aprovação original mais
+   uma decisão append-only `decisions/<hash>.adopt.json`. Copie os campos da
+   aprovação, use `action: "adopt"` e adicione só o fingerprint adoption_sha256
+   do shadow. O ficheiro tem de passar pela revisão e pelo merge protegido.
+   Guarde o mapa com o OID, o cluster e as ACLs como evidência privada. Na janela
+   autorizada, defina temporariamente POSTGRES_ADOPTION_ENABLED=true. O executor
+   confirma fingerprint e estado nativo e escreve apenas a ligação ao OID no
+   journal. Desative o opt-in após verificar a adoção. Diferenças nos campos
+   administrados e recursos DCL fora do catálogo de adoção requerem decisão
+   de compatibilidade e evidência separadas.
 4. Para futura Connection, aponte o mapa para um recibo de Access CONNECT sobre
    a role e base corretas. Valide o documento binding.schema.json, fixe a chave
    pública do emissor e use `python -m scripts.pgmanager verify-receipt recibo.json

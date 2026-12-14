@@ -86,13 +86,16 @@
         },
         "privilege": {
           "type": "string",
-          "pattern": "^[A-Z]+$"
+          "pattern": "^[A-Z]+(?![\\s\\S])"
         }
       }
     },
     "run": {
       "type": "string",
-      "pattern": "^[0-9]+$"
+      "pattern": "^[0-9]+(?![\\s\\S])"
+    },
+    "adoption_commit": {
+      "$ref": "common.schema.json#/$defs/commit"
     }
   }
 }
