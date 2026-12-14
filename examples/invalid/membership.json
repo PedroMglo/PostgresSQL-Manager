@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kind": "membership",
+  "id": "reader_member",
+  "project": "demo",
+  "operation": "grant",
+  "depends_on": [
+    "39fa975474004aa38689d053a0e902b923b04001a0fff20aecb664f393f979cd",
+    "b276503484a9e625d7bc1e0e6042b718b2cb8fa140e88af8ef0f40eebbb1996d"
+  ],
+  "spec": {
+    "group": "demo__readers",
+    "member": "demo__reader",
+    "sql": "SELECT 1"
+  }
+}

@@ -1,0 +1,8 @@
+name = "security-governance"
+description = "Revisão de privilégios, autenticação e autoridade"
+sandbox_mode = "read-only"
+developer_instructions = """
+Consulta .agents/skills/postgres-security/SKILL.md.
+Confirma ACLs diretas e herdadas, prova de merge e custódia privada.
+Devolve observações, referências e evidências ao agente principal.
+"""

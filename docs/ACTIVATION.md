@@ -1,0 +1,61 @@
+# Ativação administrativa
+
+O único deployment postgresql parte de main. Mantenha desligadas as variáveis
+de runtime até autorização explícita de shadow/cutover e confirmação do
+anfitrião. A proteção e os Projects podem ser preparados sem ligação PostgreSQL.
+
+## GitHub
+
+1. Reveja e aceite o PR do manager. Para o primeiro merge, confirme a CI e o
+   scan de segredos no PR. O check approval usa a versão confiável presente em
+   main e fica disponível nos PRs seguintes.
+2. Aplique [policies/main-ruleset.json](../policies/main-ruleset.json) com uma
+   identidade com Administration write
+   (`gh api -X POST repos/PedroMglo/PostgresSQL-Manager/rulesets --input policies/main-ruleset.json`).
+   Confirme o scope refs/heads/main, revisão independente, CODEOWNERS, checks
+   atualizados da GitHub Actions e ausência de bypass. Garanta um segundo revisor
+   elegível e ajuste CODEOWNERS para o grupo de manutenção quando aplicável.
+   Verifique `gh api repos/PedroMglo/PostgresSQL-Manager/rules/branches/main`
+   e protected: true em `gh api repos/PedroMglo/PostgresSQL-Manager/branches/main`.
+3. Configure em Settings → Secrets and variables → Actions o secret
+   POSTGRES_DECISION_TOKEN de uma identidade automática distinta do administrador
+   que aprova. Conceda Contents write e Pull requests write no repositório alvo.
+   Use uma identidade cujos eventos de PR disparem Actions. Sem o secret, o
+   workflow descobre issues e permite um PR manual no mesmo formato.
+4. Configure POSTGRES_PROJECTS_TOKEN com acesso Projects read/write sobre a
+   conta proprietária. Para token clássico, use o scope project. Defina
+   POSTGRES_PROJECTS_ENABLED=true e execute **PostgreSQL Projects**. Confirme
+   URLs, cartões, campos e vistas de policies/projects.json. Se o agrupamento
+   de uma vista existente divergir, ajuste Group by e execute novamente.
+5. Registe um consumidor por PR em policies/authority.json, num repositório
+   Git legível pela credencial de descoberta. Publique o pedido em
+   `requests/<project>/<id>.json` e execute **PostgreSQL requests**. Confirme
+   issue, parent e bloqueios nativos. Submeta os contratos de pré-requisito
+   primeiro. Comente `/approve <sha256>` e reveja o PR gerado. O administrador
+   registado efetua o merge após revisão e checks. Para retirar use
+   `/revoke <sha256>` no issue original.
+
+## Anfitrião privado
+
+1. Registe um runner Linux dedicado ao repositório com label postgresql-manager.
+   Restrinja os workflows operacionais à main e o environment GitHub postgresql
+   à branch protegida. O runner operacional só serve os workflows de main.
+2. Fora do checkout, crie um venv Python 3.12, instale requirements.txt e
+   exporte PGMANAGER_PYTHON no serviço do runner. Configure PGMANAGER_DSN com
+   socket Unix explícito ou TCP com sslmode=verify-full. Para SCRAM prefira
+   um passfile em modo 0600. A role v1 precisa de autoridade administrativa
+   para criação de bases e catálogos. Declare PGMANAGER_SYSTEM_IDENTIFIER
+   obtido por `SELECT system_identifier FROM pg_control_system();`.
+3. Gere uma chave Ed25519 com `openssl genpkey -algorithm Ed25519` num
+   diretório privado, modo 0600. Aponte PGMANAGER_RECEIPT_KEY_FILE para o ficheiro.
+   Exporte a parte pública com `openssl pkey -pubout` e entregue-a por um canal
+   que fixe a identidade do emissor e a versão da chave.
+4. Prepare POSTGRES_OPS_STATE privado e o acesso ao container do postgresctl.
+   Após autorização, ative POSTGRES_MAINTENANCE_ENABLED e execute
+   **PostgreSQL maintenance** com health e inventory. Os resultados ficam
+   no diretório privado configurado.
+5. Siga a comparação em [Operações](OPERATIONS.md). Após autorização de cutover
+   e exclusividade do writer, configure POSTGRES_MANAGER_ENABLED=true e
+   execute **Reconcile PostgreSQL** em main. Confirme estado, assinatura e
+   encerramento após POST. Verifique a agenda, incluindo retirada de um
+   acesso de teste expressamente aprovado.

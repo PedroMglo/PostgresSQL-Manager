@@ -1,0 +1,446 @@
+[
+  {
+    "version": 1,
+    "kind": "database",
+    "id": "data",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [],
+    "spec": {
+      "name": "demo__data",
+      "connection_limit": 30
+    }
+  },
+  {
+    "version": 1,
+    "kind": "role",
+    "id": "writer",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [],
+    "spec": {
+      "name": "demo__writer",
+      "login": true
+    }
+  },
+  {
+    "version": 1,
+    "kind": "role",
+    "id": "reader",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [],
+    "spec": {
+      "name": "demo__reader",
+      "login": true
+    }
+  },
+  {
+    "version": 1,
+    "kind": "role",
+    "id": "readers",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [],
+    "spec": {
+      "name": "demo__readers",
+      "login": false
+    }
+  },
+  {
+    "version": 1,
+    "kind": "schema",
+    "id": "managed",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "managed",
+      "purpose": "managed"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "schema",
+    "id": "consumer",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "consumer",
+      "purpose": "consumer"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "schema",
+    "id": "extensions",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "extensions",
+      "purpose": "extension"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "table",
+    "id": "events",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "7dd694410d2004aeb88026925a11f4c931a0838f04ecff70dbc310ea8349caca"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "managed",
+      "name": "events",
+      "columns": [
+        {
+          "name": "id",
+          "type": "bigint",
+          "nullable": false
+        },
+        {
+          "name": "created",
+          "type": "timestamptz",
+          "nullable": true
+        }
+      ]
+    }
+  },
+  {
+    "version": 1,
+    "kind": "index",
+    "id": "events_unique",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "7dd694410d2004aeb88026925a11f4c931a0838f04ecff70dbc310ea8349caca",
+      "21cef73b000811955dc9616f01c674c5a5bf8b826150f36aaf5258edc4e94ce3"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "managed",
+      "name": "events_unique",
+      "table": "events",
+      "columns": [
+        "id"
+      ],
+      "unique": true
+    }
+  },
+  {
+    "version": 1,
+    "kind": "migration",
+    "id": "event_note",
+    "project": "demo",
+    "operation": "add_column",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "7dd694410d2004aeb88026925a11f4c931a0838f04ecff70dbc310ea8349caca",
+      "21cef73b000811955dc9616f01c674c5a5bf8b826150f36aaf5258edc4e94ce3"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "managed",
+      "table": "events",
+      "column": {
+        "name": "note",
+        "type": "text",
+        "nullable": true
+      }
+    }
+  },
+  {
+    "version": 1,
+    "kind": "extension",
+    "id": "hstore",
+    "project": "demo",
+    "operation": "create",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "8f52ca862ed515547fb238eec650c670b21175f91698cbd4a888f66449b0731c"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "extensions",
+      "name": "hstore",
+      "version": "1.8"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "membership",
+    "id": "reader_member",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "39fa975474004aa38689d053a0e902b923b04001a0fff20aecb664f393f979cd",
+      "b276503484a9e625d7bc1e0e6042b718b2cb8fa140e88af8ef0f40eebbb1996d"
+    ],
+    "spec": {
+      "group": "demo__readers",
+      "member": "demo__reader"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "writer_connect",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "08e8b5b62597e02ff0a6553cd93c8b2da1702e5edfc6b20c1178d8482d36e3b0"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "target": "database",
+      "grantee": "demo__writer",
+      "privilege": "CONNECT"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "reader_connect",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "b276503484a9e625d7bc1e0e6042b718b2cb8fa140e88af8ef0f40eebbb1996d"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "target": "database",
+      "grantee": "demo__readers",
+      "privilege": "CONNECT"
+    },
+    "expires_at": "2035-01-02T00:00:00Z"
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "writer_create",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "ab36325374ffcf0586d35eb6eb19558fc356f1b8f7c1f0e27a5ce428d2bd3eaa",
+      "08e8b5b62597e02ff0a6553cd93c8b2da1702e5edfc6b20c1178d8482d36e3b0"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "consumer",
+      "target": "schema",
+      "grantee": "demo__writer",
+      "privilege": "CREATE"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "writer_usage",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "ab36325374ffcf0586d35eb6eb19558fc356f1b8f7c1f0e27a5ce428d2bd3eaa",
+      "08e8b5b62597e02ff0a6553cd93c8b2da1702e5edfc6b20c1178d8482d36e3b0"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "consumer",
+      "target": "schema",
+      "grantee": "demo__writer",
+      "privilege": "USAGE"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "reader_usage",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "ab36325374ffcf0586d35eb6eb19558fc356f1b8f7c1f0e27a5ce428d2bd3eaa",
+      "b276503484a9e625d7bc1e0e6042b718b2cb8fa140e88af8ef0f40eebbb1996d"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "consumer",
+      "target": "schema",
+      "grantee": "demo__readers",
+      "privilege": "USAGE"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "reader_managed",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "7dd694410d2004aeb88026925a11f4c931a0838f04ecff70dbc310ea8349caca",
+      "b276503484a9e625d7bc1e0e6042b718b2cb8fa140e88af8ef0f40eebbb1996d"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "managed",
+      "target": "schema",
+      "grantee": "demo__readers",
+      "privilege": "USAGE"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "reader_events",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "7dd694410d2004aeb88026925a11f4c931a0838f04ecff70dbc310ea8349caca",
+      "21cef73b000811955dc9616f01c674c5a5bf8b826150f36aaf5258edc4e94ce3",
+      "b276503484a9e625d7bc1e0e6042b718b2cb8fa140e88af8ef0f40eebbb1996d"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "managed",
+      "target": "table",
+      "name": "events",
+      "grantee": "demo__readers",
+      "privilege": "SELECT"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "default_privileges",
+    "id": "future_tables",
+    "project": "demo",
+    "operation": "grant",
+    "depends_on": [
+      "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+      "ab36325374ffcf0586d35eb6eb19558fc356f1b8f7c1f0e27a5ce428d2bd3eaa",
+      "08e8b5b62597e02ff0a6553cd93c8b2da1702e5edfc6b20c1178d8482d36e3b0",
+      "b276503484a9e625d7bc1e0e6042b718b2cb8fa140e88af8ef0f40eebbb1996d"
+    ],
+    "spec": {
+      "database": "demo__data",
+      "schema": "consumer",
+      "creator": "demo__writer",
+      "grantee": "demo__readers",
+      "object_type": "tables",
+      "privilege": "SELECT"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "database",
+    "id": "other_data",
+    "project": "other",
+    "operation": "create",
+    "depends_on": [],
+    "spec": {
+      "name": "other__data",
+      "connection_limit": 10
+    }
+  },
+  {
+    "version": 1,
+    "kind": "role",
+    "id": "other_user",
+    "project": "other",
+    "operation": "create",
+    "depends_on": [],
+    "spec": {
+      "name": "other__writer",
+      "login": true
+    }
+  },
+  {
+    "version": 1,
+    "kind": "schema",
+    "id": "other_consumer",
+    "project": "other",
+    "operation": "create",
+    "depends_on": [
+      "d4d478b919796792424c41dcc3f7066a03e09294d97d179100d64600c92624f8"
+    ],
+    "spec": {
+      "database": "other__data",
+      "schema": "consumer",
+      "purpose": "consumer"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "other_connect",
+    "project": "other",
+    "operation": "grant",
+    "depends_on": [
+      "d4d478b919796792424c41dcc3f7066a03e09294d97d179100d64600c92624f8",
+      "39dc9b8c4ff30c6b8eb80bd405e6601c8fe06dca38f678b7eecf8c7c5a49051d"
+    ],
+    "spec": {
+      "database": "other__data",
+      "target": "database",
+      "grantee": "other__writer",
+      "privilege": "CONNECT"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "other_create",
+    "project": "other",
+    "operation": "grant",
+    "depends_on": [
+      "d4d478b919796792424c41dcc3f7066a03e09294d97d179100d64600c92624f8",
+      "39b651cb828133f6ef29e606eabc5bfc33bda25150e73ca7ad748fb97dc18642",
+      "39dc9b8c4ff30c6b8eb80bd405e6601c8fe06dca38f678b7eecf8c7c5a49051d"
+    ],
+    "spec": {
+      "database": "other__data",
+      "schema": "consumer",
+      "target": "schema",
+      "grantee": "other__writer",
+      "privilege": "CREATE"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "access",
+    "id": "other_usage",
+    "project": "other",
+    "operation": "grant",
+    "depends_on": [
+      "d4d478b919796792424c41dcc3f7066a03e09294d97d179100d64600c92624f8",
+      "39b651cb828133f6ef29e606eabc5bfc33bda25150e73ca7ad748fb97dc18642",
+      "39dc9b8c4ff30c6b8eb80bd405e6601c8fe06dca38f678b7eecf8c7c5a49051d"
+    ],
+    "spec": {
+      "database": "other__data",
+      "schema": "consumer",
+      "target": "schema",
+      "grantee": "other__writer",
+      "privilege": "USAGE"
+    }
+  }
+]

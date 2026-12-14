@@ -1,0 +1,274 @@
+"""Contratos v1 e plano fechado de dependências físicas."""
+
+import hashlib
+import json
+import re
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
+
+ROOT = Path(__file__).resolve().parents[2]
+KINDS = (
+    "database",
+    "schema",
+    "role",
+    "membership",
+    "access",
+    "default_privileges",
+    "table",
+    "index",
+    "extension",
+    "migration",
+)
+SCHEMA_BASE = "https://postgresql-manager.invalid/v1/"
+MAX_BYTES = 65536
+
+
+class Invalid(ValueError):
+    """Pedido, política ou plano inválido."""
+
+
+def unique_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise Invalid("Chaves JSON duplicadas")
+        value[key] = item
+    return value
+
+
+def load(raw):
+    if len(raw) > MAX_BYTES:
+        raise Invalid("Documento excede 64 KiB")
+    try:
+        return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    except (UnicodeError, RecursionError, json.JSONDecodeError):
+        raise Invalid("Documento JSON inválido") from None
+
+
+def reject_constant(_):
+    raise Invalid("Constante JSON inválida")
+
+
+def canonical(value):
+    return json.dumps(
+        value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode()
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def read(path):
+    if not path.is_file() or path.is_symlink():
+        raise Invalid("Esperado ficheiro JSON regular")
+    with path.open("rb") as file:
+        return load(file.read(MAX_BYTES + 1))
+
+
+def validators():
+    registry = Registry()
+    schemas = {}
+    for path in sorted((ROOT / "contracts/v1").glob("*.schema.json")):
+        schema = read(path)
+        Draft202012Validator.check_schema(schema)
+        uri = SCHEMA_BASE + path.name
+        schemas[path.name.split(".")[0]] = schema | {"$id": uri}
+        registry = registry.with_resource(
+            uri,
+            Resource.from_contents(
+                schemas[path.name.split(".")[0]], default_specification=DRAFT202012
+            ),
+        )
+    return {
+        kind: Draft202012Validator(schema, registry=registry, format_checker=FormatChecker())
+        for kind, schema in schemas.items()
+    }
+
+
+VALIDATORS = validators()
+
+
+def validate(value, kind):
+    errors = VALIDATORS[kind].iter_errors(value)
+    error = next(errors, None)
+    if error is not None:
+        location = ".".join(map(str, error.absolute_path)) or "<raiz>"
+        raise Invalid(f"{kind}: {location}: regra {error.validator}")
+
+
+def request(value):
+    if not isinstance(value, dict) or value.get("kind") not in KINDS:
+        raise Invalid("Tipo de contrato desconhecido")
+    kind = value["kind"]
+    validate(value, kind)
+    spec = value["spec"]
+    project = value["project"]
+    names = [spec[k] for k in ("database", "grantee", "creator", "group", "member") if k in spec]
+    if kind in ("database", "role"):
+        names.append(spec["name"])
+    if any(not re.fullmatch(project + r"__[a-z][a-z0-9_]*", name) for name in names):
+        raise Invalid("Database e roles exigem o prefixo do projeto")
+    if "schema" in spec and (
+        spec["schema"].startswith("pg_")
+        or spec["schema"]
+        in {
+            "public",
+            "information_schema",
+            "manager_internal",
+        }
+    ):
+        raise Invalid("Schema reservado")
+    if kind == "table" and len({c["name"] for c in spec["columns"]}) != len(spec["columns"]):
+        raise Invalid("Colunas duplicadas")
+    if kind == "membership" and spec["member"] == spec["group"]:
+        raise Invalid("Membership reflexivo")
+    if kind == "migration" and not spec["column"]["nullable"]:
+        raise Invalid("A migração v1 adiciona apenas coluna nullable")
+    if kind == "default_privileges":
+        allowed = (
+            {"SELECT", "INSERT", "UPDATE", "DELETE", "REFERENCES"}
+            if spec["object_type"] == "tables"
+            else {"SELECT", "USAGE", "UPDATE"}
+        )
+        if spec["privilege"] not in allowed or spec["creator"] == spec["grantee"]:
+            raise Invalid("Default privilege incompatível")
+    return value
+
+
+def resource_key(item):
+    s = item["spec"]
+    kind = item["kind"]
+    match kind:
+        case "database" | "role":
+            fields = (s["name"],)
+        case "schema":
+            fields = (s["database"], s["schema"])
+        case "membership":
+            fields = (s["group"], s["member"])
+        case "access":
+            fields = (
+                s["target"],
+                s["database"],
+                s.get("schema"),
+                s.get("name"),
+                s["grantee"],
+                s["privilege"],
+            )
+        case "default_privileges":
+            fields = (
+                s["database"],
+                s["schema"],
+                s["creator"],
+                s["grantee"],
+                s["object_type"],
+                s["privilege"],
+            )
+        case "table" | "index":
+            fields = (s["database"], s["schema"], s["name"])
+        case "extension":
+            fields = (s["database"], s["name"])
+        case "migration":
+            fields = (s["database"], s["schema"], s["table"], s["column"]["name"])
+    return (kind, *fields)
+
+
+def immediate_requirements(item):
+    s = item["spec"]
+    kind = item["kind"]
+    required = set()
+    if "database" in s:
+        required.add(("database", s["database"]))
+    if kind != "schema" and "schema" in s:
+        required.add(("schema", s["database"], s["schema"]))
+    for field in ("grantee", "creator", "group", "member"):
+        if field in s:
+            required.add(("role", s[field]))
+    if kind in ("index", "migration"):
+        required.add(("table", s["database"], s["schema"], s["table"]))
+    return required
+
+
+def expires(item, now):
+    return bool(item.get("expires_at") and datetime.fromisoformat(item["expires_at"]) <= now)
+
+
+def plan(items):
+    by_key = {}
+    by_id = set()
+    relations = set()
+    for sha, item in items.items():
+        request(item)
+        key = resource_key(item)
+        identity = (item["project"], item["kind"], item["id"])
+        if sha != digest(item) or key in by_key or identity in by_id:
+            raise Invalid("Hash ou identidade em conflito")
+        if item["kind"] in {"table", "index"}:
+            if key[1:] in relations:
+                raise Invalid("Relações com o mesmo nome no schema")
+            relations.add(key[1:])
+        by_key[key] = sha
+        by_id.add(identity)
+
+    dependencies = {}
+    for sha, item in items.items():
+        s = item["spec"]
+        kind = item["kind"]
+        deps = set(item["depends_on"])
+        if any(dep not in items or items[dep]["project"] != item["project"] for dep in deps):
+            raise Invalid("Dependência não aprovada, ausente ou de outro projeto")
+        if item["operation"] != "grant" and any(items[d]["operation"] == "grant" for d in deps):
+            raise Invalid("Recurso durável não depende de um grant revogável")
+        required = immediate_requirements(item)
+        if any(by_key.get(key) not in deps for key in required):
+            raise Invalid("Dependência física obrigatória em falta")
+        if kind == "membership":
+            if (
+                items[by_key["role", s["group"]]]["spec"]["login"]
+                or not items[by_key["role", s["member"]]]["spec"]["login"]
+            ):
+                raise Invalid("Apenas membros LOGIN em grupos NOLOGIN")
+        if "schema" in s and kind != "schema":
+            purpose = items[by_key["schema", s["database"], s["schema"]]]["spec"]["purpose"]
+            if kind in ("table", "index", "migration") and purpose != "managed":
+                raise Invalid("DDL administrativo confinado a schemas managed")
+            if kind == "extension" and purpose != "extension":
+                raise Invalid("Extensão requer schema dedicado")
+            if kind == "access" and s["privilege"] == "CREATE" and purpose != "consumer":
+                raise Invalid("CREATE confinado a schemas consumer")
+            if kind == "access" and s["target"] in ("table", "sequence") and purpose != "consumer":
+                table = ("table", s["database"], s["schema"], s["name"])
+                if purpose != "managed" or s["target"] != "table" or by_key.get(table) not in deps:
+                    raise Invalid("Access requer objeto gerido declarado ou schema consumer")
+            if kind == "default_privileges" and purpose != "consumer":
+                raise Invalid("Default privileges requer schema consumer")
+        if kind in ("migration", "index"):
+            table = items[by_key["table", s["database"], s["schema"], s["table"]]]["spec"]
+            columns = {c["name"] for c in table["columns"]}
+            if kind == "migration" and s["column"]["name"] in columns:
+                raise Invalid("Coluna da migração já declarada pela tabela")
+            if kind == "index" and not set(s["columns"]) <= columns:
+                raise Invalid("Índice v1 requer colunas declaradas pela tabela")
+        dependencies[sha] = deps
+
+    ordered = []
+    waiting = defaultdict(set)
+    for sha, deps in dependencies.items():
+        for dep in deps:
+            waiting[dep].add(sha)
+    ready = sorted(sha for sha, deps in dependencies.items() if not deps)
+    while ready:
+        sha = ready.pop(0)
+        ordered.append(sha)
+        for dependent in sorted(waiting[sha]):
+            dependencies[dependent].remove(sha)
+            if not dependencies[dependent]:
+                ready.append(dependent)
+    if len(ordered) != len(items):
+        raise Invalid("Ciclo em dependências")
+    return ordered

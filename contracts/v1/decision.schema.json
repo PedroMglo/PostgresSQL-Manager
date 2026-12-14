@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "action",
+    "request_sha256",
+    "issue",
+    "source",
+    "request"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "action": {
+      "enum": [
+        "approve",
+        "revoke",
+        "reject"
+      ]
+    },
+    "request_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit",
+        "path"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^requests/[a-z][a-z0-9_]{0,62}/[a-z][a-z0-9_]{0,62}\\.json$"
+        }
+      }
+    },
+    "request": {
+      "type": "object"
+    }
+  }
+}

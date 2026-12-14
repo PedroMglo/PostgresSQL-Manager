@@ -1,0 +1,307 @@
+"""Entradas administrativas determinísticas do PostgreSQL Manager."""
+
+import argparse
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+import psycopg
+
+from .contracts import ROOT, Invalid, canonical, load, read
+from .git_state import (
+    authority,
+    immutable_changes,
+    load_tree,
+    prove_merge,
+    revision,
+    verify_decision_graph,
+)
+from .github import (
+    GitHub,
+    GitHubError,
+    assert_ticket,
+    create_decision_pr,
+    discover,
+    main_protection,
+    proposal,
+    publish,
+    report,
+    validate_origin,
+)
+from .postgres import Blocked, Drift, Postgres
+from .projects import sync_projects
+from .receipts import payload, sign, verify
+from .reconcile import reconcile
+
+
+def api_client():
+    return GitHub(os.environ.get("GH_TOKEN"))
+
+
+def check_pull(api, policy, number):
+    repo = policy["repository"]
+    pull = api.get(f"repos/{repo}/pulls/{number}")
+    if pull["base"]["ref"] != "main":
+        raise Invalid("PR de autorização fora de main")
+    paths = list(api.pages(f"repos/{repo}/pulls/{number}/files"))
+    if len(paths) != pull["changed_files"]:
+        raise Invalid("Não foi possível verificar todos os ficheiros do PR")
+    decisions = [
+        f
+        for f in paths
+        if f["filename"].startswith("decisions/")
+        or f.get("previous_filename", "").startswith("decisions/")
+    ]
+    if not decisions:
+        return
+    if len(paths) != len(decisions) or len(decisions) > 40:
+        raise Invalid("PR de decisão deve conter somente adições ao registo")
+    main_protection(api, repo, revision())
+    _, base = load_tree(policy)
+    origin = pull["head"]["repo"]["full_name"]
+    if origin != repo:
+        raise Invalid("PR de decisão deve originar no repositório administrativo")
+    files = validate_candidate(api, policy, number, pull["head"]["sha"], decisions, base)
+    verify_decision_graph(base | files)
+
+
+def validate_candidate(api, policy, number, head, changes, base):
+    repo = policy["repository"]
+    files = {}
+    for entry in changes:
+        path = entry["filename"]
+        if (
+            entry["status"] != "added"
+            or path in base
+            or not re.fullmatch(r"decisions/[0-9a-f]{64}\.(approve|reject|revoke)\.json", path)
+        ):
+            raise Invalid("Decisões são append-only")
+        blob = api.get(f"repos/{repo}/contents/{path}?ref={head}")
+        if blob.get("type") != "file" or blob.get("encoding") != "base64" or blob["size"] > 65536:
+            raise Invalid("A decisão deve ser ficheiro JSON regular")
+        value = load(base64.b64decode(blob["content"]))
+        validate_origin(api, value, policy)
+        from .git_state import decision_path
+
+        if decision_path(value) != path:
+            raise Invalid(f"Caminho da decisão inválido no PR {number}")
+        issue = api.get(f"repos/{repo}/issues/{value['issue']}")
+        assert_ticket(issue, value)
+        files[path] = value
+    return files
+
+
+def print_changes(value):
+    print(json.dumps(value, sort_keys=True))
+
+
+def requests(api, policy, snapshot, issue):
+    _, decisions = load_tree(policy)
+    if api.get(f"repos/{policy['repository']}/branches/main")["commit"]["sha"] != snapshot:
+        raise Invalid("Revisão administrativa desatualizada")
+    found = discover(api, policy)
+    known = publish(api, policy, found)
+    writer_token = os.environ.get("DECISION_TOKEN")
+    if writer_token:
+        selected = [issue] if issue else sorted(v["number"] for v in known.values())
+        for number in selected:
+            value = proposal(api, policy, number, found, decisions)
+            if value:
+                main_protection(api, policy["repository"], snapshot)
+                create_decision_pr(api, GitHub(writer_token), policy, value, snapshot)
+    print_changes(
+        {
+            "discovered": len(found),
+            "canonical_issues": len(known),
+            "decision_prs_enabled": bool(writer_token),
+        }
+    )
+
+
+def verify_authority_snapshot(api, policy, snapshot):
+    repo = policy["repository"]
+    main_protection(api, repo, snapshot)
+    worktree = subprocess.check_output(
+        ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], timeout=10
+    )
+    if worktree:
+        raise Invalid("Requer checkout imutável sem alterações locais")
+    rewrites = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(ROOT),
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--format=",
+            "--name-only",
+            "--diff-filter=DMRT",
+            snapshot,
+            "--",
+            "decisions/",
+        ],
+        timeout=20,
+    )
+    if any(
+        line.startswith(b"decisions/") and line.endswith(b".json") for line in rewrites.splitlines()
+    ):
+        raise Invalid("Histórico administrativo reescreveu uma decisão")
+    _, decisions = load_tree(policy)
+    approvals = {}
+    withdrawals = {}
+    rejections = {}
+    for path, value in decisions.items():
+        grant = prove_merge(api, path, value, policy, snapshot)
+        validate_origin(api, grant_record(grant), policy, check_branch=False)
+        assert_ticket(api.get(f"repos/{repo}/issues/{grant['issue']}"), grant)
+        by_action = {"approve": approvals, "revoke": withdrawals, "reject": rejections}
+        by_action[value["action"]][value["request_sha256"]] = grant
+    return approvals, withdrawals, rejections
+
+
+def grant_record(grant):
+    return {k: v for k, v in grant.items() if k not in ("merge_commit", "pr")}
+
+
+def deploy(api, policy, snapshot):
+    if (
+        os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_SHA") != snapshot
+        or os.environ.get("GITHUB_REPOSITORY") != policy["repository"]
+        or os.environ.get("PGMANAGER_ENABLED") != "true"
+    ):
+        raise Blocked("Execução operacional requer opt-in e snapshot de main")
+    approvals, withdrawals, rejections = verify_authority_snapshot(api, policy, snapshot)
+    run = os.environ["GITHUB_RUN_ID"]
+    key = os.environ["PGMANAGER_RECEIPT_KEY_FILE"]
+    repo = policy["repository"]
+
+    def guard():
+        branch = api.get(f"repos/{repo}/branches/main")
+        if not branch["protected"] or branch["commit"]["sha"] != snapshot:
+            raise GitHubError("Main mudou durante a reconciliação")
+
+    if approvals:
+        from pathlib import Path
+
+        from psycopg.conninfo import conninfo_to_dict
+
+        from .receipts import crypto
+
+        private_key = Path(key)
+        if not private_key.is_file() or private_key.stat().st_mode & 0o077:
+            raise Blocked("A chave de recibos requer ficheiro privado")
+        crypto("-sign", key, b"postgresql-manager signing preflight")
+        dsn = os.environ["PGMANAGER_DSN"]
+        target = conninfo_to_dict(dsn)
+        if (
+            not target.get("host")
+            or "," in target["host"]
+            or (not target["host"].startswith("/") and target.get("sslmode") != "verify-full")
+        ):
+            raise Blocked("A ligação operacional exige socket Unix explícito ou TLS verify-full")
+        guard()
+        postgres = Postgres(dsn, os.environ["PGMANAGER_SYSTEM_IDENTIFIER"])
+        try:
+            states = reconcile(postgres, approvals, withdrawals, guard)
+        finally:
+            postgres.close()
+        for sha, state in states.items():
+            guard()
+            grant = approvals[sha]
+            proof = None
+            if state["status"] == "VERIFIED":
+                now = datetime.now(timezone.utc)
+                from .contracts import expires
+
+                if expires(grant["request"], now):
+                    state = {"status": "BLOCKED", "pre": "EXPIRY", "post": "SKIPPED"}
+                    states[sha] = state
+                else:
+                    proof = sign(key, payload(sha, grant, state, policy, snapshot, run, now))
+            report(api, policy, grant, state, proof)
+        print_changes({sha: state["status"] for sha, state in states.items()})
+    else:
+        states = {}
+    for grant in rejections.values():
+        guard()
+        report(api, policy, grant, {"status": "REJECTED", "pre": "SKIPPED", "post": "SKIPPED"})
+    return int(any(s["status"] in ("FAILED", "DRIFT", "BLOCKED") for s in states.values()))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    check = sub.add_parser("validate")
+    check.add_argument("--base")
+    review = sub.add_parser("verify-pr")
+    review.add_argument("number", type=int)
+    discovery = sub.add_parser("requests")
+    discovery.add_argument("--issue", default=0, type=int)
+    sub.add_parser("projects")
+    sub.add_parser("deploy")
+    sub.add_parser("verify-main")
+    comparison = sub.add_parser("shadow")
+    comparison.add_argument("contract")
+    verification = sub.add_parser("verify-receipt")
+    verification.add_argument("receipt")
+    verification.add_argument("binding")
+    verification.add_argument("public_key")
+    verification.add_argument("main_sha")
+    args = parser.parse_args()
+    try:
+        if args.command == "shadow":
+            from pathlib import Path
+
+            from .adoption import shadow
+
+            observation = shadow(
+                os.environ["PGMANAGER_SHADOW_DSN"],
+                os.environ["PGMANAGER_SYSTEM_IDENTIFIER"],
+                read(Path(args.contract)),
+            )
+            print_changes(observation)
+            return 0
+        if args.command == "verify-receipt":
+            from pathlib import Path
+
+            verified = verify(
+                read(Path(args.receipt)), args.public_key, read(Path(args.binding)), args.main_sha
+            )
+            print(canonical(verified).decode())
+            return 0
+        policy = authority()
+        if args.command == "validate":
+            items, decisions = load_tree(policy)
+            if args.base:
+                immutable_changes(args.base, revision())
+            print_changes({"requests": len(items), "decisions": len(decisions)})
+            return 0
+        api = api_client()
+        if args.command == "verify-pr":
+            check_pull(api, policy, args.number)
+        elif args.command == "verify-main":
+            main_protection(api, policy["repository"], revision())
+        elif args.command == "requests":
+            requests(api, policy, revision(), args.issue)
+        elif args.command == "projects":
+            sync_projects(api, GitHub(os.environ.get("PROJECTS_TOKEN")), policy)
+        elif args.command == "deploy":
+            return deploy(api, policy, revision())
+        return 0
+    except (Invalid, GitHubError, Blocked, Drift) as error:
+        print(str(error), file=sys.stderr)
+    except (psycopg.Error, OSError, subprocess.SubprocessError, KeyError):
+        print(
+            "Falha na dependência Git, PostgreSQL, OpenSSL ou configuração privada", file=sys.stderr
+        )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
