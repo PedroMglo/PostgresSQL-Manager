@@ -55,6 +55,22 @@
           "$ref": "#/$defs/id"
         }
       }
+    },
+    "instance_scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "environment",
+        "system_identifier_sha256"
+      ],
+      "properties": {
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "system_identifier_sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      }
     }
   }
 }

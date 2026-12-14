@@ -225,8 +225,22 @@ def deploy(api, policy, snapshot):
             or (not target["host"].startswith("/") and target.get("sslmode") != "verify-full")
         ):
             raise Blocked("A ligação operacional exige socket Unix explícito ou TLS verify-full")
+        expected_system = os.environ["PGMANAGER_SYSTEM_IDENTIFIER"]
+        if "environment" in policy:
+            from postgres_manager.catalog import Catalog
+            from postgres_manager.operations.authority import private_input
+
+            catalog = Catalog(
+                read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024)
+            )
+            instance = catalog.get("instances", policy["instance"])
+            if (
+                instance["environment"] != policy["environment"]
+                or instance["system_identifier"] != expected_system
+            ):
+                raise Blocked("Política, catálogo e identidade física não coincidem")
         guard()
-        postgres = Postgres(dsn, os.environ["PGMANAGER_SYSTEM_IDENTIFIER"])
+        postgres = Postgres(dsn, expected_system)
         try:
             states = reconcile(
                 postgres,
@@ -249,7 +263,19 @@ def deploy(api, policy, snapshot):
                     state = {"status": "BLOCKED", "pre": "EXPIRY", "post": "SKIPPED"}
                     states[sha] = state
                 else:
-                    proof = sign(key, payload(sha, grant, state, policy, snapshot, run, now))
+                    proof = sign(
+                        key,
+                        payload(
+                            sha,
+                            grant,
+                            state,
+                            policy,
+                            snapshot,
+                            run,
+                            now,
+                            system_identifier=postgres.system_identifier,
+                        ),
+                    )
             report(api, policy, grant, state, proof)
         print_changes({sha: state["status"] for sha, state in states.items()})
     else:
@@ -286,6 +312,7 @@ def main(argv=None):
     verification.add_argument("binding")
     verification.add_argument("public_key")
     verification.add_argument("main_sha")
+    verification.add_argument("--environment", choices=("dev", "prd"))
     args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
@@ -304,7 +331,11 @@ def main(argv=None):
             from pathlib import Path
 
             verified = verify(
-                read(Path(args.receipt)), args.public_key, read(Path(args.binding)), args.main_sha
+                read(Path(args.receipt)),
+                args.public_key,
+                read(Path(args.binding)),
+                args.main_sha,
+                environment=args.environment,
             )
             print(canonical(verified).decode())
             return 0

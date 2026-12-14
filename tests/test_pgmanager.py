@@ -351,6 +351,50 @@ class Authorization(unittest.TestCase):
                 verify(envelope, pub, binding, snapshot, now=now.replace(hour=3))
             with self.assertRaises(Invalid):
                 verify(envelope, pub, binding | {"instance": "other"}, snapshot, now=now)
+            with self.assertRaises(Invalid):
+                verify(envelope, pub, binding, snapshot, environment="dev", now=now)
+
+            scoped = payload(
+                self.sha,
+                self.grant | {"merge_commit": snapshot, "pr": 20},
+                {"pre": "PASS", "post": "PASS"},
+                policy | {"environment": "dev"},
+                snapshot,
+                "1",
+                now,
+                system_identifier="1234",
+            )
+            scoped_envelope = sign(key, scoped)
+            expected = binding | {
+                "receipt_sha256": digest(scoped_envelope),
+                "scope": {"environment": "dev", "system_identifier_sha256": digest("1234")},
+            }
+            self.assertEqual(
+                verify(scoped_envelope, pub, expected, snapshot, environment="dev", now=now),
+                scoped,
+            )
+            with self.assertRaises(Invalid):
+                verify(scoped_envelope, pub, expected, snapshot, environment="prd", now=now)
+            for different_scope in (
+                {"environment": "prd", "system_identifier_sha256": digest("1234")},
+                {"environment": "dev", "system_identifier_sha256": digest("9876")},
+            ):
+                with self.assertRaises(Invalid):
+                    verify(
+                        scoped_envelope,
+                        pub,
+                        expected | {"scope": different_scope},
+                        snapshot,
+                        now=now,
+                    )
+            with self.assertRaises(Invalid):
+                verify(
+                    scoped_envelope,
+                    pub,
+                    binding | {"receipt_sha256": digest(scoped_envelope)},
+                    snapshot,
+                    now=now,
+                )
 
 
 if __name__ == "__main__":

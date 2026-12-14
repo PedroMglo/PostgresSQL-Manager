@@ -51,13 +51,26 @@ escrita dlt/dbt e de leitura. As aplicações dlt e dbt não são dependências 
    administrados e recursos DCL fora do catálogo de adoção requerem decisão
    de compatibilidade e evidência separadas.
 4. Para futura Connection, aponte o mapa para um recibo de Access CONNECT sobre
-   a role e base corretas. Valide o documento binding.schema.json, fixe a chave
-   pública do emissor e use `python -m scripts.pgmanager verify-receipt recibo.json
-   binding.json emissor.pub <main-sha-atual>`. O binding inclui hash do pedido,
-   hash do recibo, instância e referência privada à credencial. A idade máxima
-   da prova é duas horas e também se aplicam a validade do pedido e a revisão atual
-   do emissor. O consumidor confirma a revisão por canal confiável e testa
-   provider/worker. O recibo CONNECT tem o âmbito do privilégio CONNECT.
+   a role e base corretas. A política privada de emissão inclui `environment`
+   (`dev` ou `prd`). O executor compara essa política e a identidade física
+   com o catálogo privado em `PGMANAGER_CATALOG_FILE`. Fixe a chave pública do
+   emissor e preencha o
+   [binding](../contracts/v1/binding.schema.json) a partir do catálogo
+   aprovado. Em `scope`, use o ambiente e `system_identifier_sha256`, que é o
+   SHA-256 do identificador PostgreSQL representado como string JSON
+   canónica. A referência opaca à credencial permanece no consumidor.
+
+   ```sh
+   ./postgresctl admin verify-receipt recibo.json binding.json emissor.pub "$AUTHORITY_SHA" --environment dev
+   ```
+
+   O parâmetro de ambiente exige prova assinada do ambiente e da instância
+   física. Os recibos v1 anteriores continuam verificáveis na chamada legada.
+   Para prontidão do Airflow, confirme a revisão por canal confiável, use o
+   ambiente da Connection e execute também o teste nativo do provider no
+   worker desse ambiente. O recibo tem validade máxima de duas horas e
+   comprova CONNECT. O teste do worker verifica a conectividade do consumidor.
+
 5. Coordene pausa, drain e retoma no Airflow. O PostgreSQL Manager só assume a
    mutação física após equivalência e autorização. Faça backup e ensaio de
    restauro antes da janela. Defina um único executor e preserve rollback de

@@ -181,6 +181,9 @@
     },
     "adoption_commit": {
       "$ref": "common.schema.json#/$defs/commit"
+    },
+    "scope": {
+      "$ref": "control-plane-common.schema.json#/$defs/instance_scope"
     }
   }
 }
