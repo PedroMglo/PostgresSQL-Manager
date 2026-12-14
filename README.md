@@ -5,7 +5,7 @@ pgvector. O projeto parte do código de operação do PostgreSQL local.
 
 - `postgresctl` consulta bases, roles, ligações, locks, métricas e configuração.
 - `sql/diagnostics/` contém as consultas usadas pela CLI.
-- `infrastructure/environments/fedora-local/compose.yml` referencia o serviço Docker para
+- `config/environments/fedora-local/compose.yml` descreve o serviço Docker para
   um cluster existente. O arranque exige um PGDATA PostgreSQL 18 válido.
 - `tests/` contém testes unitários e um ensaio de backup/restauro com dados
   sintéticos num container sem portas e sem rede.
@@ -50,6 +50,3 @@ make test lint
 Os backups cifrados usam `POSTGRES_OPS_STATE`. Defina
 `POSTGRES_OPS_OFFSITE_MOUNT` para a cópia num disco independente montado.
 `restore-test` ensaia a recuperação num cluster descartável.
-
-O desenho do Control Plane, a fronteira com o Airflow e a compatibilidade local
-estão descritos na [arquitetura](docs/architecture.md).
