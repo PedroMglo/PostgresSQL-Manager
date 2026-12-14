@@ -1,7 +1,12 @@
-name: Deploy SQL release
+name: PostgreSQL approved operation
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Operação administrativa aprovada
+        type: choice
+        options: [deploy-release, adopt-catalog]
+        required: true
       request_sha256:
         description: SHA-256 do pedido de release aprovado
         type: string
@@ -24,9 +29,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: '"$PGMANAGER_PYTHON" "$PGMANAGER_CODE_ROOT/postgresctl" admin deploy-release "$REQUEST_SHA256"'
+      - run: '"$PGMANAGER_PYTHON" "$PGMANAGER_CODE_ROOT/postgresctl" admin "$OPERATION" "$REQUEST_SHA256"'
         env:
           GH_TOKEN: ${{ github.token }}
           PGMANAGER_ENABLED: ${{ vars.POSTGRES_MANAGER_ENABLED }}
           PGMANAGER_AUTHORITY_ROOT: ${{ github.workspace }}
           REQUEST_SHA256: ${{ inputs.request_sha256 }}
+          OPERATION: ${{ inputs.operation }}

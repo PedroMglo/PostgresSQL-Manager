@@ -3,6 +3,8 @@ import datetime as dt
 import fcntl
 import json
 import os
+import tempfile
+from pathlib import Path
 
 from ..settings import STATE
 
@@ -20,13 +22,23 @@ def private_dir(path):
 
 
 def atomic_json(path, obj):
-    tmp = path.with_suffix(".tmp")
-    with tmp.open("x", encoding="utf-8") as f:
-        json.dump(obj, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.replace(path)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        dir=path.parent,
+        encoding="utf-8",
+        prefix=f".{path.name}.",
+        delete=False,
+    ) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump(obj, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 @contextlib.contextmanager

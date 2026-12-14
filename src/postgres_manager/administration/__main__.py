@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import psycopg
 
-from .contracts import Invalid, canonical, load, read
+from .contracts import DEDICATED, Invalid, canonical, load, read
 from .git_state import (
     authority,
     authority_root,
@@ -195,7 +195,7 @@ def deploy(api, policy, snapshot):
         raise Blocked("Execução operacional requer opt-in e snapshot de main")
     approvals, withdrawals, rejections = verify_authority_snapshot(api, policy, snapshot)
     approvals = {
-        sha: grant for sha, grant in approvals.items() if grant["request"]["kind"] != "sql-release"
+        sha: grant for sha, grant in approvals.items() if grant["request"]["kind"] not in DEDICATED
     }
     run = os.environ["GITHUB_RUN_ID"]
     key = os.environ["PGMANAGER_RECEIPT_KEY_FILE"]
@@ -274,6 +274,8 @@ def main(argv=None):
     sub.add_parser("deploy")
     release = sub.add_parser("deploy-release")
     release.add_argument("request_sha256")
+    adoption = sub.add_parser("adopt-catalog")
+    adoption.add_argument("request_sha256")
     sub.add_parser("verify-main")
     comparison = sub.add_parser("shadow")
     comparison.add_argument("contract")
@@ -326,6 +328,12 @@ def main(argv=None):
             from postgres_manager.deployments.release import deploy_release
 
             return deploy_release(
+                api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
+        elif args.command == "adopt-catalog":
+            from postgres_manager.catalog.adoption import adopt_catalog
+
+            return adopt_catalog(
                 api, policy, revision(), args.request_sha256, verify_authority_snapshot
             )
         return 0

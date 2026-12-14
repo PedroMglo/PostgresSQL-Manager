@@ -31,12 +31,14 @@ def main(argv):
             proof = inspect(args.certificate, args.ca)
             print(json.dumps(proof, indent=2, sort_keys=True))
             return 0 if proof["valid_client_chain"] and proof["valid_at_horizon"] else 2
-        catalog = Catalog(read(args.catalog))
+        catalog = Catalog(read(args.catalog, max_bytes=4 * 1024 * 1024))
         if args.command == "validate-catalog":
             report = {"status": "PASS", "instances": len(catalog.items["instances"])}
         else:
             observed = collect(catalog, args.instance, args.instance)
-            applied = read(args.applied) if args.applied else {}
+            applied = (
+                read(args.applied, max_bytes=4 * 1024 * 1024)["resources"] if args.applied else {}
+            )
             report = plan(catalog, args.instance, observed, applied)
         print(json.dumps(report, indent=2, sort_keys=True))
     except (ValueError, RuntimeError, OSError, TypeError, KeyError) as error:

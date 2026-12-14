@@ -47,7 +47,7 @@ e registry. A fixture aplicou tabela, view, função, procedure, trigger,
 objetos. A migração negada abortou dentro da sua transação. As tabelas
 `changes`, `tags` e `events` do registry fornecem o histórico nativo.
 
-O [modelo de workflow](../templates/reconcile-release.workflow.yml) destina-se
+O [modelo de workflow](../templates/approved-operation.workflow.yml) destina-se
 ao repositório privado. Configure `PGMANAGER_CODE_ROOT` como checkout do código
 do Manager validado e fixado pelo operador, separado da revisão administrativa.
 O grupo de concorrência é o mesmo do provisionamento nesse repositório.

@@ -2,7 +2,6 @@
 
 import base64
 import os
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,20 +14,8 @@ from scripts.pgmanager.receipts import crypto, sign
 from ..adapters.postgres import confirm_instance, connection
 from ..adapters.sqitch import run, snapshot
 from ..catalog import Catalog
+from ..operations.authority import approved_job, private_input
 from ..operations.state import atomic_json, private_dir
-
-
-def private_input(name):
-    path = Path(os.environ[name])
-    if (
-        not path.is_absolute()
-        or path.is_symlink()
-        or not path.is_file()
-        or path.stat().st_uid != os.getuid()
-        or path.stat().st_mode & 0o077
-    ):
-        raise Blocked("Ficheiro de operação privada ausente ou inseguro")
-    return path
 
 
 def scope(catalog, grant):
@@ -119,26 +106,15 @@ def verify_dev(spec, repository, project):
 
 
 def deploy_release(api, policy, snapshot_sha, sha, verify_authority):
-    repository = policy["repository"]
-    if (
-        not re.fullmatch(r"[a-f0-9]{64}", sha)
-        or os.environ.get("PGMANAGER_ENABLED") != "true"
-        or os.environ.get("GITHUB_REF") != "refs/heads/main"
-        or os.environ.get("GITHUB_SHA") != snapshot_sha
-        or os.environ.get("GITHUB_REPOSITORY") != repository
-        or api.get(f"repos/{repository}").get("visibility") != "private"
-    ):
-        raise Blocked("Release requer execução autorizada na main administrativa privada")
-    approvals, withdrawals, _ = verify_authority(api, policy, snapshot_sha)
-    grant = approvals.get(sha)
-    if not grant or sha in withdrawals or grant["request"]["kind"] != "sql-release":
-        raise Invalid("Pedido de release sem aprovação válida")
+    grant, guard = approved_job(api, policy, snapshot_sha, sha, "sql-release", verify_authority)
     spec = grant["request"]["spec"]
     origin = grant["source"]["repository"]
     ancestor = api.get(f"repos/{origin}/compare/{spec['revision']}...{grant['source']['commit']}")
     if ancestor["merge_base_commit"]["sha"] != spec["revision"]:
         raise Invalid("Revisão do plano fora do histórico aprovado")
-    instance, role = scope(Catalog(read(private_input("PGMANAGER_CATALOG_FILE"))), grant)
+    instance, role = scope(
+        Catalog(read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024)), grant
+    )
     verify_dev(spec, origin, grant["request"]["project"])
 
     service_file = private_input("PGSERVICEFILE")
@@ -146,11 +122,6 @@ def deploy_release(api, policy, snapshot_sha, sha, verify_authority):
     dossier = Path(os.environ["PGMANAGER_RELEASE_STATE"])
     private_dir(dossier)
     crypto("-sign", receipt_key, b"postgresql-manager release preflight")
-
-    def guard():
-        tip = api.get(f"repos/{repository}/branches/main")
-        if not tip["protected"] or tip["commit"]["sha"] != snapshot_sha:
-            raise Blocked("Revisão administrativa mudou; voltar a validar o pedido")
 
     # O serviço com o mesmo identificador do binding usa a role de deployment.
     # A identidade é confirmada em PRE e POST antes da emissão de recibo.

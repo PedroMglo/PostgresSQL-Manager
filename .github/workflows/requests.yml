@@ -2,7 +2,7 @@ name: PostgreSQL requests
 on:
   push:
     branches: [main]
-    paths: ['requests/**', 'policies/authority.json', 'scripts/pgmanager/**', 'contracts/**']
+    paths: ['requests/**', 'policies/authority.json', 'scripts/pgmanager/**', 'src/postgres_manager/**', 'contracts/**']
   issue_comment:
     types: [created]
   schedule:

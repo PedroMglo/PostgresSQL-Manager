@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .contracts import Invalid, digest, load, request
+from .contracts import DEDICATED, Invalid, digest, load, request
 from .git_state import decision_path, path_for, validate_decision
 
 BOT = "github-actions[bot]"
@@ -210,9 +210,9 @@ def ensure_relation(api, issue_path, relation, related, relation_id):
 
 def publish(api, policy, found):
     root = f"repos/{policy['repository']}"
-    if any(value["kind"] == "sql-release" for value, _ in found.values()):
+    if any(value["kind"] in DEDICATED for value, _ in found.values()):
         if api.get(root).get("visibility") != "private":
-            raise Invalid("Pedidos de release requerem autoridade GitHub privada")
+            raise Invalid("Pedidos de release e adoção requerem autoridade GitHub privada")
     all_issues = list(api.pages(root + "/issues?state=all"))
     known = {}
     parents = {}

@@ -13,12 +13,15 @@ verificação usa uma ligação read-only e repete a prova ao entrar numa base.
 
 O plano indica recursos em falta, atributos em drift, adoção pendente, recursos
 externos e recursos em sincronia com o estado aplicado fornecido pelo operador.
-O parâmetro `--applied` recebe um ficheiro privado com pares de hashes
-`desired_sha256` e `observed_sha256` por chave `instância/tipo/id`. É uma base de
-comparação local. A autorização continua a exigir prova administrativa v1.
-Mantenha a saída em armazenamento privado. A catalogação de um recurso
-existente só estabelece intenção; um plano de observação deixa-o em adoção
-pendente até haver registo aplicado.
+O parâmetro `--applied` recebe o ficheiro privado `adoptions.json` criado pela
+execução protegida. A catalogação estabelece intenção. O pedido
+[catalog-adoption](../examples/valid/catalog-adoption.json) vincula o digest do
+catálogo, a observação e os recursos escolhidos. Execute
+`postgresctl admin adopt-catalog <request_sha256>` no runner autorizado, com
+`PGMANAGER_CATALOG_STATE` num diretório privado. A execução repete a leitura,
+exige os mesmos hashes e regista a adoção e o recibo assinado sem escrever no
+PostgreSQL. Um recurso ausente, externo ou em drift exige decisão própria
+antes de poder ficar em sincronia.
 
 Cada role, database, schema, extensão e acesso pertence ao seu projeto e
 instância. As referências entre ambientes ou projetos são recusadas. Um schema

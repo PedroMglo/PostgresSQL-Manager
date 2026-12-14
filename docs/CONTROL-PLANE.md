@@ -54,3 +54,24 @@ Os issues #1–#7 da milestone v1 acompanham contratos, executor, GitOps,
 Projects, recuperação e configuração do host. A milestone da evolução
 acompanha os domínios complementares em #8–#13 e depende da integração
 desses resultados.
+
+## Verificações e prontidão local
+
+- `make lint test` valida contratos, despacho da CLI, adoção, políticas, recibos
+  e ciclo de vida OpenSSL em CA descartável.
+- `tests/catalog_smoke.py` compara dois PostgreSQL 18, rejeita troca de ambiente,
+  comprova adoção read-only e deteta drift de owner.
+- `tests/sqitch_smoke.sh` comprova o adapter, a role confinada, a repetição de
+  releases, a falha transacional e as restrições de cliente.
+- `tests/manager_smoke.py`, `tests/manager_mtls.py` e `tests/smoke.py` exercitam
+  provisionamento, isolamento, verificação do acesso, autenticação cliente e
+  recuperação. A execução é em instâncias sintéticas.
+
+Antes da ativação na máquina local, confirme que o runner e o repositório
+privado cumprem a [ativação v1](ACTIVATION.md). Compare inventário, Catálogo,
+HBA, certificados, privilégios e recuperação local em shadow. Confirme a
+independência física da cópia de backups e a cadeia de custódia da CA. O
+Airflow continua a atestar a ligação do worker e as janelas de operação.
+O resultado de shadow, a revisão e a autorização explícita devem constar em
+[Airflow #263](https://github.com/PedroMglo/Airflow-Management/issues/263) antes
+de alterar o executor existente.

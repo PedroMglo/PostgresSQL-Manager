@@ -19,4 +19,6 @@ jobs:
       - run: POSTGRES_WORKLOAD_ROOT=/tmp/postgres-workload docker compose -f config/environments/fedora-local/compose.yml config --quiet
       - run: python tests/smoke.py
       - run: python tests/manager_smoke.py
+      - run: python tests/catalog_smoke.py
+      - run: bash tests/sqitch_smoke.sh
       - run: python tests/manager_mtls.py

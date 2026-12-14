@@ -7,8 +7,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from manager_fixture import fixture
-
-from scripts.pgmanager import github
 from scripts.pgmanager.contracts import (
     KINDS,
     ROOT,
@@ -27,6 +25,8 @@ from scripts.pgmanager.git_state import (
     verify_decision_graph,
 )
 from scripts.pgmanager.receipts import payload, sign, verify
+
+from scripts.pgmanager import github
 
 
 class Contracts(unittest.TestCase):

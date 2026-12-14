@@ -28,10 +28,6 @@
         "prd"
       ]
     },
-    "timestamp": {
-      "type": "string",
-      "format": "date-time"
-    },
     "repository": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
@@ -56,35 +52,7 @@
           ]
         },
         "id": {
-          "$ref": "common.schema.json#/$defs/id"
-        }
-      }
-    },
-    "target": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "instance",
-        "environment",
-        "project",
-        "database",
-        "schema"
-      ],
-      "properties": {
-        "instance": {
-          "$ref": "common.schema.json#/$defs/id"
-        },
-        "environment": {
-          "$ref": "common.schema.json#/$defs/environment"
-        },
-        "project": {
-          "$ref": "common.schema.json#/$defs/id"
-        },
-        "database": {
-          "$ref": "common.schema.json#/$defs/id"
-        },
-        "schema": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "#/$defs/id"
         }
       }
     }
