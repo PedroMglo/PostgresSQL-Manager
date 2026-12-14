@@ -81,6 +81,14 @@ def run(dsn):
         values = fixture(digest)
         approvals = {digest(v): {"request": v} for v in values.values()}
         ids = {key: digest(value) for key, value in values.items()}
+        native.control.execute("GRANT USAGE ON SCHEMA manager_internal TO PUBLIC")
+        try:
+            native.initialize(native.control, stages=True)
+        except Blocked:
+            pass
+        else:
+            raise AssertionError("Journal com ACL pública foi aceite")
+        native.control.execute("REVOKE USAGE ON SCHEMA manager_internal FROM PUBLIC")
         existing = item("database", "existing", {"name": "demo__existing", "connection_limit": 12})
         existing_sha = digest(existing)
         native.control.execute(

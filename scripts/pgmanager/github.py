@@ -250,7 +250,7 @@ def publish(api, policy, found):
         )
     for sha, (value, _) in found.items():
         for dep in value["depends_on"]:
-            if dep in known:
+            if dep in known and dep in found and found[dep][0]["project"] == value["project"]:
                 ensure_relation(
                     api,
                     f"{root}/issues/{known[sha]['number']}",

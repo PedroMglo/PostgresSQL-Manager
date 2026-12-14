@@ -221,22 +221,41 @@ class Postgres:
     def initialize(db, stages=False):
         with db.transaction():
             db.execute("CREATE SCHEMA IF NOT EXISTS manager_internal")
-            if schema_info(db, INTERNAL)[1:] != (True, True):
+            schema_safe = one(
+                db,
+                """
+                SELECT pg_get_userbyid(nspowner)=current_user AND NOT EXISTS (
+                    SELECT FROM aclexplode(nspacl) WHERE grantee<>nspowner
+                )
+                FROM pg_namespace WHERE nspname='manager_internal'
+            """,
+            )
+            if schema_safe != (True,):
                 raise Blocked("Schema do registo possui owner ou privilégios inesperados")
             db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.effects
                        (sha text PRIMARY KEY, oid oid, retired boolean NOT NULL DEFAULT false)""")
-            if relation(db, {"schema": INTERNAL}, "effects")[1:] != (
-                "r",
-                True,
-                "p",
-                False,
-                False,
-                False,
-            ):
-                raise Blocked("Registo operacional possui definição inesperada")
+            objects = ["effects"]
             if stages:
                 db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.database_stages
                            (sha text PRIMARY KEY, name name NOT NULL UNIQUE)""")
+                objects.append("database_stages")
+            for name in objects:
+                valid = one(
+                    db,
+                    """
+                    SELECT c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
+                        AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+                        AND pg_get_userbyid(c.relowner)=current_user
+                        AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) WHERE grantee<>c.relowner)
+                        AND NOT EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)
+                        AND NOT EXISTS (SELECT FROM pg_rewrite w WHERE w.ev_class=c.oid)
+                    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname='manager_internal' AND c.relname=%s
+                """,
+                    name,
+                )
+                if valid != (True,):
+                    raise Blocked("Registo operacional possui definição ou ACL inesperada")
 
     def apply(
         self,
