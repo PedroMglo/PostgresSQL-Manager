@@ -56,6 +56,15 @@ def validate_decision(value, policy):
         raise Invalid("Decisão fora da autoridade ou do hash da origem")
     if value["action"] == "revoke" and value["request"]["operation"] != "grant":
         raise Invalid("A revogação v1 é reservada a pedidos DCL")
+    if value["action"] == "adopt" and item["kind"] not in (
+        "database",
+        "schema",
+        "role",
+        "table",
+        "index",
+        "extension",
+    ):
+        raise Invalid("Adoção v1 exige identidade durável com OID")
     return value
 
 
@@ -98,6 +107,10 @@ def verify_decision_graph(decisions):
             approval = approvals.get(sha)
             if approval is None or record | {"action": "approve"} != approval:
                 raise Invalid("Revogação não referencia exatamente a aprovação")
+        if record["action"] == "adopt":
+            expected = {key: value for key, value in record.items() if key != "adoption_sha256"}
+            if approvals.get(sha) != expected | {"action": "approve"}:
+                raise Invalid("Adoção não referencia exatamente a aprovação")
         if record["action"] == "reject" and sha in approvals:
             raise Invalid("Pedido rejeitado e aprovado simultaneamente")
     plan({sha: i["request"] for sha, i in approvals.items()})
@@ -108,10 +121,56 @@ def immutable_changes(base, head):
     for entry in changed.splitlines():
         status, path = entry.split("\t", 1)
         if status != "A" or not re.fullmatch(
-            r"decisions/[0-9a-f]{64}\.(approve|reject|revoke)\.json", path
+            r"decisions/[0-9a-f]{64}\.(approve|reject|revoke|adopt)\.json", path
         ):
             raise Invalid("O registo de decisões só admite adições")
     return [entry.split("\t", 1)[1] for entry in changed.splitlines()]
+
+
+def protected_review(api, repo, pull):
+    head = pull["head"]["sha"]
+    merged = pull["merged_at"]
+    endpoint = f"repos/{repo}/commits/{head}/statuses"
+    statuses = [
+        status
+        for status in api.pages(endpoint)
+        if status["context"] == "approval" and status["created_at"] <= merged
+    ]
+    if not statuses:
+        return False
+    last = max(statuses, key=lambda status: (status["created_at"], status["id"]))
+    run_url = re.fullmatch(
+        rf"https://github\.com/{re.escape(repo)}/actions/runs/([0-9]+)",
+        last.get("target_url") or "",
+    )
+    if (
+        last["state"] != "success"
+        or last["creator"]["login"] != "github-actions[bot]"
+        or not run_url
+    ):
+        return False
+    run = api.get(f"repos/{repo}/actions/runs/{run_url[1]}")
+    if (
+        run["event"] != "pull_request_target"
+        or run["path"] != ".github/workflows/approval.yml"
+        or run["conclusion"] != "success"
+        or run["created_at"] > last["created_at"]
+    ):
+        return False
+    path = f"repos/{repo}/pulls/{pull['number']}/reviews"
+    latest = {}
+    author = pull["user"]["login"]
+    for review in api.pages(path):
+        actor = review["user"]["login"]
+        if (
+            actor != author
+            and review.get("submitted_at", "") <= merged
+            and review["state"] != "COMMENTED"
+        ):
+            latest[actor] = review
+    return any(
+        review["state"] == "APPROVED" and review["commit_id"] == head for review in latest.values()
+    )
 
 
 def prove_merge(api, path, value, policy, snapshot):
@@ -138,6 +197,7 @@ def prove_merge(api, path, value, policy, snapshot):
             and pull["base"]["repo"]["full_name"] == repo
             and actor in policy["administrators"]
             and api.permission(repo, actor) == "admin"
+            and protected_review(api, repo, pull)
         ):
             return value | {"merge_commit": commit, "pr": number}
     raise Invalid("Decisão sem merge autenticado de um administrador em main")

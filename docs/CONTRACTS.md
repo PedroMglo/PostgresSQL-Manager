@@ -46,3 +46,8 @@ as próprias roles e privilégios autorizados. Schemas managed acolhem os objeto
 administrativos declarados. O catálogo v1 é aditivo para recursos duráveis.
 Operações destrutivas, upgrades de extensão e migrações complexas exigem
 um procedimento especializado e revisão administrativa separada.
+
+A decisão adopt vincula um recurso durável já existente ao fingerprint obtido
+num shadow autorizado. Aplica-se a Database, Schema, Role, Table, Index e
+Extension. A decisão é um ficheiro separado, precisa da aprovação original
+exata e de merge protegido. O opt-in para registar a adoção é operacional.

@@ -6,13 +6,20 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
 
 ## GitHub
 
-1. Reveja e aceite o PR do manager. Para o primeiro merge, confirme a CI e o
-   scan de segredos no PR. O check approval usa a versão confiável presente em
-   main e fica disponível nos PRs seguintes.
-2. Aplique [policies/main-ruleset.json](../policies/main-ruleset.json) com uma
-   identidade com Administration write
-   (`gh api -X POST repos/PedroMglo/PostgresSQL-Manager/rulesets --input policies/main-ruleset.json`).
-   Confirme o scope refs/heads/main, revisão independente, CODEOWNERS, checks
+1. Prepare um ruleset inicial de main a partir de
+   [policies/main-ruleset.json](../policies/main-ruleset.json), com os checks
+   quality e secrets. O check approval usa a versão confiável presente em
+   main. Reveja o PR inicial e faça merge protegido após revisão independente.
+   Aplique em seguida o ruleset completo com o check approval. Estes passos
+   exigem uma identidade com Administration write.
+
+   ~~~sh
+   jq '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) |= map(select(.context != "approval"))' policies/main-ruleset.json > /tmp/postgresql-manager-main-bootstrap.json
+   gh api -X POST repos/PedroMglo/PostgresSQL-Manager/rulesets --input /tmp/postgresql-manager-main-bootstrap.json
+   # Depois de o PR inicial chegar à main, use o ID do mesmo ruleset.
+   gh api -X PUT "repos/PedroMglo/PostgresSQL-Manager/rulesets/$RULESET_ID" --input policies/main-ruleset.json
+   ~~~
+2. Confirme scope refs/heads/main, revisão independente, CODEOWNERS, checks
    atualizados da GitHub Actions e ausência de bypass. Garanta um segundo revisor
    elegível e ajuste CODEOWNERS para o grupo de manutenção quando aplicável.
    Verifique `gh api repos/PedroMglo/PostgresSQL-Manager/rules/branches/main`

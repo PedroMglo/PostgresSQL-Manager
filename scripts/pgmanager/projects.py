@@ -55,7 +55,13 @@ def classification(api, policy, config):
             else:
                 project = parent[1]
                 children = list(api.pages(f"{root}/issues/{issue['number']}/sub_issues"))
-                complete = bool(children) and all(c["state"] == "closed" for c in children)
+                complete = bool(children) and all(
+                    c["state"] == "closed"
+                    and c.get("state_reason") == "completed"
+                    and marker(c, MANAGED)
+                    and any(label["name"] == "pg-state:VERIFIED" for label in c["labels"])
+                    for c in children
+                )
                 state = "closed" if complete else "open"
                 if issue["state"] != state:
                     issue = api.send("PATCH", f"{root}/issues/{issue['number']}", {"state": state})

@@ -5,7 +5,7 @@ import uuid
 import psycopg
 from psycopg import sql
 
-from .contracts import resource_key
+from .contracts import adoption_fingerprint, resource_key
 
 INTERNAL = "manager_internal"
 LOCK = 317420261101
@@ -221,28 +221,57 @@ class Postgres:
     def initialize(db, stages=False):
         with db.transaction():
             db.execute("CREATE SCHEMA IF NOT EXISTS manager_internal")
-            if schema_info(db, INTERNAL)[1:] != (True, True):
+            schema_safe = one(
+                db,
+                """
+                SELECT pg_get_userbyid(nspowner)=current_user AND NOT EXISTS (
+                    SELECT FROM aclexplode(nspacl) WHERE grantee<>nspowner
+                )
+                FROM pg_namespace WHERE nspname='manager_internal'
+            """,
+            )
+            if schema_safe != (True,):
                 raise Blocked("Schema do registo possui owner ou privilégios inesperados")
             db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.effects
                        (sha text PRIMARY KEY, oid oid, retired boolean NOT NULL DEFAULT false)""")
-            if relation(db, {"schema": INTERNAL}, "effects")[1:] != (
-                "r",
-                True,
-                "p",
-                False,
-                False,
-                False,
-            ):
-                raise Blocked("Registo operacional possui definição inesperada")
+            objects = ["effects"]
             if stages:
                 db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.database_stages
                            (sha text PRIMARY KEY, name name NOT NULL UNIQUE)""")
+                objects.append("database_stages")
+            for name in objects:
+                valid = one(
+                    db,
+                    """
+                    SELECT c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
+                        AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+                        AND pg_get_userbyid(c.relowner)=current_user
+                        AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) WHERE grantee<>c.relowner)
+                        AND NOT EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)
+                        AND NOT EXISTS (SELECT FROM pg_rewrite w WHERE w.ev_class=c.oid)
+                    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname='manager_internal' AND c.relname=%s
+                """,
+                    name,
+                )
+                if valid != (True,):
+                    raise Blocked("Registo operacional possui definição ou ACL inesperada")
 
-    def apply(self, sha, item, items, *, retire=False, guard=lambda: None):
+    def apply(
+        self,
+        sha,
+        item,
+        items,
+        *,
+        retire=False,
+        adoption=None,
+        allow_adoption=False,
+        guard=lambda: None,
+    ):
         kind = item["kind"]
         s = item["spec"]
         if kind == "database":
-            return self.database(sha, s, guard)
+            return self.database(sha, s, guard, adoption, allow_adoption)
         for dep in item["depends_on"]:
             value = items[dep]
             if value["kind"] not in ("database", "role"):
@@ -257,7 +286,9 @@ class Postgres:
             if not observed or expected != (observed[0],):
                 raise Blocked("OID de Database ou Role dependente divergiu do registo")
         if "database" not in s or (kind == "access" and s["target"] == "database"):
-            return self.transaction(self.control, sha, item, items, retire, guard)
+            return self.transaction(
+                self.control, sha, item, items, retire, guard, adoption, allow_adoption
+            )
         with self.connect(s["database"]) as db:
             if (
                 one(db, "SELECT system_identifier::text FROM pg_control_system()")[0]
@@ -265,9 +296,9 @@ class Postgres:
             ):
                 raise Blocked("A ligação para a base resolveu outra instância")
             self.initialize(db)
-            return self.transaction(db, sha, item, items, retire, guard)
+            return self.transaction(db, sha, item, items, retire, guard, adoption, allow_adoption)
 
-    def database(self, sha, s, guard):
+    def database(self, sha, s, guard, adoption, allow_adoption):
         db = self.control
         name = s["name"]
         current = database_info(db, name)
@@ -278,7 +309,15 @@ class Postgres:
                 raise Drift("POST Database divergiu do OID, owner, ACL ou configuração")
             return False, recorded[0]
         if current:
-            raise Drift("PRE Database preexistente: requer adoção autorizada")
+            expected_shape = (True, True, s["connection_limit"], True, "UTF8")
+            if current[1:] != expected_shape:
+                raise Drift("PRE Database preexistente diverge do contrato")
+            with db.transaction():
+                if database_info(db, name) != current:
+                    raise Drift("POST Database mudou durante adoção")
+                return self.record_adoption(db, sha, current[0], adoption, guard, allow_adoption)
+        if adoption is not None:
+            raise Drift("PRE Database de adoção está ausente")
         row = one(db, "SELECT name FROM manager_internal.database_stages WHERE sha=%s", sha)
         if not row:
             stage = "manager_stage_" + uuid.uuid4().hex
@@ -312,7 +351,16 @@ class Postgres:
             db.execute("DELETE FROM manager_internal.database_stages WHERE sha=%s", (sha,))
         return True, observation[0]
 
-    def transaction(self, db, sha, item, items, retire, guard):
+    def record_adoption(self, db, sha, oid, adoption, guard, allow_adoption):
+        if adoption is None or adoption != adoption_fingerprint(self.system_identifier, sha, oid):
+            raise Drift("PRE recurso preexistente sem fingerprint de adoção autorizado")
+        if not allow_adoption:
+            raise Blocked("Adoção exige opt-in operacional explícito")
+        guard()
+        db.execute("INSERT INTO manager_internal.effects (sha,oid) VALUES (%s,%s)", (sha, oid))
+        return True, oid
+
+    def transaction(self, db, sha, item, items, retire, guard, adoption, allow_adoption):
         failure = None
         with db.transaction():
             current = one(db, "SELECT oid,retired FROM manager_internal.effects WHERE sha=%s", sha)
@@ -334,12 +382,16 @@ class Postgres:
                 if current[1] or not ok or oid != before:
                     raise Drift("POST: identidade ou estado efetivo divergiu")
             else:
+                if adoption is not None:
+                    if not ok or before is None:
+                        raise Drift("PRE/POST: recurso de adoção ausente ou diferente")
+                    return self.record_adoption(db, sha, before, adoption, guard, allow_adoption)
                 if before is not None and item["kind"] not in (
                     "access",
                     "default_privileges",
                     "membership",
                 ):
-                    raise Drift("PRE recurso preexistente sem recibo de adoção")
+                    raise Drift("PRE recurso preexistente sem decisão de adoção")
                 if item["kind"] in ("access", "default_privileges", "membership"):
                     _, absent = observe(db, item, items, retired=True, pre=True)
                     if not absent:
@@ -362,11 +414,26 @@ def observe(db, item, items, retired, pre=False):
     kind = item["kind"]
     if kind == "role":
         row = role_info(db, s["name"])
-        return (
-            (row[0], row[1:] == (s["login"], True, False, False, False, False, False, -1, None))
-            if row
-            else (None, False)
+        if not row:
+            return None, False
+        memberships = db.execute(
+            """
+            SELECT pg_get_userbyid(roleid), admin_option, inherit_option, set_option
+            FROM pg_auth_members WHERE member=%s
+        """,
+            (row[0],),
+        ).fetchall()
+        authorized = {
+            other["spec"]["group"]
+            for other in items.values()
+            if other["kind"] == "membership" and other["spec"]["member"] == s["name"]
+        }
+        flags = row[1:] == (s["login"], True, False, False, False, False, False, -1, None)
+        edges = all(
+            group in authorized and (admin, inherit, set_) == (False, True, False)
+            for group, admin, inherit, set_ in memberships
         )
+        return row[0], flags and edges
     if kind == "schema":
         row = schema_info(db, s["schema"])
         return (row[0], row[1:] == (True, True)) if row else (None, False)

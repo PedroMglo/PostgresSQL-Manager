@@ -43,11 +43,11 @@ def api_client():
     return GitHub(os.environ.get("GH_TOKEN"))
 
 
-def check_pull(api, policy, number):
+def check_pull(api, policy, number, expected_head):
     repo = policy["repository"]
     pull = api.get(f"repos/{repo}/pulls/{number}")
-    if pull["base"]["ref"] != "main":
-        raise Invalid("PR de autorização fora de main")
+    if pull["base"]["ref"] != "main" or pull["head"]["sha"] != expected_head:
+        raise Invalid("Base ou revisão do PR mudou")
     paths = list(api.pages(f"repos/{repo}/pulls/{number}/files"))
     if len(paths) != pull["changed_files"]:
         raise Invalid("Não foi possível verificar todos os ficheiros do PR")
@@ -68,6 +68,9 @@ def check_pull(api, policy, number):
         raise Invalid("PR de decisão deve originar no repositório administrativo")
     files = validate_candidate(api, policy, number, pull["head"]["sha"], decisions, base)
     verify_decision_graph(base | files)
+    current = api.get(f"repos/{repo}/pulls/{number}")
+    if current["head"]["sha"] != expected_head or current["base"]["ref"] != "main":
+        raise Invalid("PR mudou durante a validação")
 
 
 def validate_candidate(api, policy, number, head, changes, base):
@@ -78,7 +81,9 @@ def validate_candidate(api, policy, number, head, changes, base):
         if (
             entry["status"] != "added"
             or path in base
-            or not re.fullmatch(r"decisions/[0-9a-f]{64}\.(approve|reject|revoke)\.json", path)
+            or not re.fullmatch(
+                r"decisions/[0-9a-f]{64}\.(approve|reject|revoke|adopt)\.json", path
+            )
         ):
             raise Invalid("Decisões são append-only")
         blob = api.get(f"repos/{repo}/contents/{path}?ref={head}")
@@ -108,7 +113,8 @@ def requests(api, policy, snapshot, issue):
     known = publish(api, policy, found)
     writer_token = os.environ.get("DECISION_TOKEN")
     if writer_token:
-        selected = [issue] if issue else sorted(v["number"] for v in known.values())
+        canonical_numbers = {v["number"] for v in known.values()}
+        selected = sorted(canonical_numbers & {issue}) if issue else sorted(canonical_numbers)
         for number in selected:
             value = proposal(api, policy, number, found, decisions)
             if value:
@@ -157,12 +163,21 @@ def verify_authority_snapshot(api, policy, snapshot):
     approvals = {}
     withdrawals = {}
     rejections = {}
+    adoptions = {}
     for path, value in decisions.items():
         grant = prove_merge(api, path, value, policy, snapshot)
         validate_origin(api, grant_record(grant), policy, check_branch=False)
         assert_ticket(api.get(f"repos/{repo}/issues/{grant['issue']}"), grant)
-        by_action = {"approve": approvals, "revoke": withdrawals, "reject": rejections}
+        by_action = {
+            "approve": approvals,
+            "revoke": withdrawals,
+            "reject": rejections,
+            "adopt": adoptions,
+        }
         by_action[value["action"]][value["request_sha256"]] = grant
+    for sha, adoption in adoptions.items():
+        approvals[sha]["adoption_sha256"] = adoption["adoption_sha256"]
+        approvals[sha]["adoption_commit"] = adoption["merge_commit"]
     return approvals, withdrawals, rejections
 
 
@@ -196,12 +211,12 @@ def deploy(api, policy, snapshot):
 
         from psycopg.conninfo import conninfo_to_dict
 
-        from .receipts import crypto
+        from .receipts import preflight_key
 
         private_key = Path(key)
         if not private_key.is_file() or private_key.stat().st_mode & 0o077:
             raise Blocked("A chave de recibos requer ficheiro privado")
-        crypto("-sign", key, b"postgresql-manager signing preflight")
+        preflight_key(key)
         dsn = os.environ["PGMANAGER_DSN"]
         target = conninfo_to_dict(dsn)
         if (
@@ -213,7 +228,13 @@ def deploy(api, policy, snapshot):
         guard()
         postgres = Postgres(dsn, os.environ["PGMANAGER_SYSTEM_IDENTIFIER"])
         try:
-            states = reconcile(postgres, approvals, withdrawals, guard)
+            states = reconcile(
+                postgres,
+                approvals,
+                withdrawals,
+                guard,
+                allow_adoption=os.environ.get("PGMANAGER_ADOPTION_ENABLED") == "true",
+            )
         finally:
             postgres.close()
         for sha, state in states.items():
@@ -246,6 +267,7 @@ def main(argv=None):
     check.add_argument("--base")
     review = sub.add_parser("verify-pr")
     review.add_argument("number", type=int)
+    review.add_argument("--head", required=True)
     discovery = sub.add_parser("requests")
     discovery.add_argument("--issue", default=0, type=int)
     sub.add_parser("projects")
@@ -291,7 +313,7 @@ def main(argv=None):
             return 0
         api = api_client()
         if args.command == "verify-pr":
-            check_pull(api, policy, args.number)
+            check_pull(api, policy, args.number, args.head)
         elif args.command == "verify-main":
             main_protection(api, policy["repository"], revision())
         elif args.command == "requests":

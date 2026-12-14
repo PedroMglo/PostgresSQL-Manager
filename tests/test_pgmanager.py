@@ -4,12 +4,28 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from manager_fixture import fixture
 
 from scripts.pgmanager import github
-from scripts.pgmanager.contracts import KINDS, ROOT, Invalid, digest, load, plan, read, request
-from scripts.pgmanager.git_state import decision_path, validate_decision, verify_decision_graph
+from scripts.pgmanager.contracts import (
+    KINDS,
+    ROOT,
+    Invalid,
+    canonical,
+    digest,
+    load,
+    plan,
+    read,
+    request,
+)
+from scripts.pgmanager.git_state import (
+    decision_path,
+    prove_merge,
+    validate_decision,
+    verify_decision_graph,
+)
 from scripts.pgmanager.receipts import payload, sign, verify
 
 
@@ -128,6 +144,7 @@ class Authorization(unittest.TestCase):
                         "parameters": {
                             "required_approving_review_count": 1,
                             "dismiss_stale_reviews_on_push": True,
+                            "require_code_owner_review": True,
                         },
                     },
                     {
@@ -136,7 +153,7 @@ class Authorization(unittest.TestCase):
                             "strict_required_status_checks_policy": True,
                             "required_status_checks": [
                                 {"context": name, "integration_id": 15368}
-                                for name in ("approval", "quality")
+                                for name in ("approval", "quality", "secrets")
                             ],
                         },
                     },
@@ -147,6 +164,127 @@ class Authorization(unittest.TestCase):
         github.main_protection(API(), "example/manager", "a" * 40)
         with self.assertRaises(github.GitHubError):
             github.main_protection(API(), "example/manager", "b" * 40)
+
+    def test_provenance_matches_merge_commit_and_actual_admin(self):
+        value = self.grant
+        path = decision_path(value)
+        commit = "b" * 40
+        base = "c" * 40
+        outputs = [canonical(value), commit.encode(), base.encode(), f"A\t{path}\n".encode()]
+
+        class API:
+            def __init__(self, permission, actual_sha):
+                self.role = permission
+                self.actual_sha = actual_sha
+
+            def pages(self, path):
+                if path.endswith("/statuses"):
+                    return [
+                        {
+                            "id": 1,
+                            "context": "approval",
+                            "created_at": "2030-01-01",
+                            "state": "success",
+                            "creator": {"login": github.BOT},
+                            "target_url": "https://github.com/example/manager/actions/runs/234",
+                        }
+                    ]
+                if path.endswith("/reviews"):
+                    return [
+                        {
+                            "user": {"login": "reviewer"},
+                            "state": "APPROVED",
+                            "commit_id": "d" * 40,
+                            "submitted_at": "2030-01-01",
+                        }
+                    ]
+                return [{"number": 15}]
+
+            def get(self, path):
+                if "/actions/runs/" in path:
+                    return {
+                        "event": "pull_request_target",
+                        "path": ".github/workflows/approval.yml",
+                        "conclusion": "success",
+                        "created_at": "2030-01-01",
+                    }
+                return {
+                    "merged": True,
+                    "merged_at": "2030-01-02",
+                    "number": 15,
+                    "head": {"sha": "d" * 40},
+                    "user": {"login": "author"},
+                    "merge_commit_sha": self.actual_sha,
+                    "merged_by": {"login": "admin"},
+                    "base": {"ref": "main", "repo": {"full_name": "example/manager"}},
+                }
+
+            def permission(self, repo, actor):
+                return self.role
+
+        with patch("scripts.pgmanager.git_state.git", side_effect=outputs):
+            proof = prove_merge(API("admin", commit), path, value, self.policy, commit)
+            self.assertEqual(proof["merge_commit"], commit)
+            self.assertEqual(proof["pr"], 15)
+        for permission, actual in [("write", commit), ("admin", base)]:
+            with (
+                patch("scripts.pgmanager.git_state.git", side_effect=outputs),
+                self.assertRaises(Invalid),
+            ):
+                prove_merge(API(permission, actual), path, value, self.policy, commit)
+
+    def test_comment_must_be_unedited_and_scope_exact(self):
+        comment = {
+            "body": f"/approve {self.sha}",
+            "user": {"login": "admin", "type": "User"},
+            "created_at": "2030-01-01",
+            "updated_at": "2030-01-01",
+        }
+
+        class API:
+            def __init__(self, comments):
+                self.comments = comments
+
+            def pages(self, path):
+                return self.comments
+
+            def permission(self, repo, actor):
+                return "admin"
+
+        untrusted = [
+            comment | {"updated_at": "2030-01-02"},
+            comment | {"body": f"/approve {'b' * 64}"},
+            comment | {"user": {"login": "contributor", "type": "User"}},
+        ]
+        self.assertIsNone(
+            github.trusted_command(
+                API(untrusted), "example/manager", self.policy, self.issue, self.sha
+            )
+        )
+        self.assertEqual(
+            github.trusted_command(
+                API([comment, *untrusted]), "example/manager", self.policy, self.issue, self.sha
+            ),
+            "approve",
+        )
+
+    def test_adoption_is_for_durable_approved_identity(self):
+        item = fixture(digest)["data"]
+        sha = digest(item)
+        approval = self.grant | {
+            "request": item,
+            "request_sha256": sha,
+            "source": self.source | {"path": "requests/demo/data.json"},
+        }
+        adoption = approval | {"action": "adopt", "adoption_sha256": "f" * 64}
+        validate_decision(adoption, self.policy)
+        verify_decision_graph({"approve": approval, "adopt": adoption})
+        with self.assertRaises(Invalid):
+            verify_decision_graph({"approve": approval, "adopt": adoption | {"issue": 90}})
+        with self.assertRaises(Invalid):
+            validate_decision(
+                self.grant | {"action": "adopt", "adoption_sha256": "f" * 64}, self.policy
+            )
 
     def test_only_signed_effective_receipt_closes_issue(self):
         writes = []

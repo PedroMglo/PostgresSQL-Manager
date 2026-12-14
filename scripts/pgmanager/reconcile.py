@@ -8,7 +8,7 @@ from .contracts import expires, plan
 from .postgres import Blocked, Drift
 
 
-def reconcile(postgres, approvals, withdrawals, guard, *, now=None):
+def reconcile(postgres, approvals, withdrawals, guard, *, now=None, allow_adoption=False):
     now = now or datetime.now(timezone.utc)
     items = {sha: grant["request"] for sha, grant in approvals.items()}
     ordered = plan(items)
@@ -34,7 +34,15 @@ def reconcile(postgres, approvals, withdrawals, guard, *, now=None):
             continue
         try:
             guard()
-            changed, oid = postgres.apply(sha, item, items, retire=bool(target), guard=guard)
+            changed, oid = postgres.apply(
+                sha,
+                item,
+                items,
+                retire=bool(target),
+                adoption=approvals[sha].get("adoption_sha256"),
+                allow_adoption=allow_adoption,
+                guard=guard,
+            )
             states[sha] = {
                 "status": target or "VERIFIED",
                 "pre": "PASS",

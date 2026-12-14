@@ -19,11 +19,11 @@
     },
     "id": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
     },
     "project": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9]{1,19}$"
+      "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
     },
     "operation": {
       "const": "create"
@@ -32,7 +32,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^[0-9a-f]{64}$"
+        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
       },
       "uniqueItems": true,
       "minItems": 0,
@@ -52,25 +52,25 @@
       "properties": {
         "database": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
         },
         "schema": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
         },
         "name": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
         },
         "table": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
         },
         "columns": {
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+            "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
           },
           "uniqueItems": true,
           "minItems": 1,
