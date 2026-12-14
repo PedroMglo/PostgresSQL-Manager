@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "fixture_action",
+  "kind": "maintenance-operation",
+  "operation": "execute",
+  "depends_on": [],
+  "project": "example",
+  "spec": {
+    "action": "unknown",
+    "instance": "test-dev",
+    "environment": "dev",
+    "catalog_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

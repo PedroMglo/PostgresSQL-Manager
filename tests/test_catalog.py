@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 import subprocess
 import sys
@@ -10,12 +11,11 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from postgres_manager.catalog import KINDS, Catalog  # noqa: E402
 from postgres_manager.catalog.reconcile import plan  # noqa: E402
-from scripts.pgmanager.contracts import read  # noqa: E402
 
 
 class CatalogTests(unittest.TestCase):
     def setUp(self):
-        self.example = read(ROOT / "templates/catalog.example.json")
+        self.example = json.loads((ROOT / "templates/catalog.example.json").read_text())
 
     def test_strict_contract_references(self):
         Catalog(self.example)

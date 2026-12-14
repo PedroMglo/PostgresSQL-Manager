@@ -83,6 +83,12 @@
             },
             {
               "const": "catalog-adoption"
+            },
+            {
+              "const": "security-operation"
+            },
+            {
+              "const": "maintenance-operation"
             }
           ]
         },
@@ -134,6 +140,20 @@
         },
         "catalog_sha256": {
           "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "evidence_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "action": {
+          "enum": [
+            "issue",
+            "rotate",
+            "revoke",
+            "inventory",
+            "maintenance-check",
+            "backup",
+            "restore-test"
+          ]
         }
       },
       "if": {

@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.postgresql-manager.dev/v1/security-operation.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "kind",
+    "operation",
+    "project",
+    "id",
+    "depends_on",
+    "spec"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "kind": {
+      "const": "security-operation"
+    },
+    "operation": {
+      "const": "stage"
+    },
+    "project": {
+      "$ref": "common.schema.json#/$defs/project"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/name"
+    },
+    "depends_on": {
+      "type": "array",
+      "maxItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.schema.json#/$defs/digest"
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "instance",
+        "environment",
+        "binding",
+        "catalog_sha256",
+        "ca_sha256"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "issue",
+            "rotate",
+            "revoke"
+          ]
+        },
+        "instance": {
+          "$ref": "control-plane-common.schema.json#/$defs/id"
+        },
+        "environment": {
+          "$ref": "control-plane-common.schema.json#/$defs/environment"
+        },
+        "binding": {
+          "$ref": "control-plane-common.schema.json#/$defs/id"
+        },
+        "catalog_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "ca_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "csr_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "certificate_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "issue",
+                  "rotate"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "csr_sha256"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "csr_sha256"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "rotate",
+                  "revoke"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "certificate_sha256"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "certificate_sha256"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

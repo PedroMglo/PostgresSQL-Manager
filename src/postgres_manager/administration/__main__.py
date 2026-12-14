@@ -276,6 +276,8 @@ def main(argv=None):
     release.add_argument("request_sha256")
     adoption = sub.add_parser("adopt-catalog")
     adoption.add_argument("request_sha256")
+    for action in ("stage-security", "execute-maintenance"):
+        sub.add_parser(action).add_argument("request_sha256")
     sub.add_parser("verify-main")
     comparison = sub.add_parser("shadow")
     comparison.add_argument("contract")
@@ -334,6 +336,18 @@ def main(argv=None):
             from postgres_manager.catalog.adoption import adopt_catalog
 
             return adopt_catalog(
+                api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
+        elif args.command == "stage-security":
+            from postgres_manager.security.requests import stage_security
+
+            return stage_security(
+                api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
+        elif args.command == "execute-maintenance":
+            from postgres_manager.operations.requests import execute_maintenance
+
+            return execute_maintenance(
                 api, policy, revision(), args.request_sha256, verify_authority_snapshot
             )
         return 0

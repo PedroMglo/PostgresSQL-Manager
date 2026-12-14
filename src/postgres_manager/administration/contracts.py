@@ -25,8 +25,10 @@ KINDS = (
     "migration",
     "sql-release",
     "catalog-adoption",
+    "security-operation",
+    "maintenance-operation",
 )
-DEDICATED = {"sql-release", "catalog-adoption"}
+DEDICATED = {"sql-release", "catalog-adoption", "security-operation", "maintenance-operation"}
 SCHEMA_BASE = "https://postgresql-manager.invalid/v1/"
 MAX_BYTES = 65536
 
@@ -187,6 +189,8 @@ def resource_key(item):
             fields = (s["database"], s["schema"], s["name"])
         case "extension":
             fields = (s["database"], s["name"])
+        case "security-operation" | "maintenance-operation":
+            fields = (item["project"], item["id"], s["instance"])
         case "catalog-adoption":
             fields = (s["instance"], item["project"], s["observed_sha256"])
         case "sql-release":

@@ -5,7 +5,7 @@ on:
       operation:
         description: Operação administrativa aprovada
         type: choice
-        options: [deploy-release, adopt-catalog]
+        options: [deploy-release, adopt-catalog, stage-security, execute-maintenance]
         required: true
       request_sha256:
         description: SHA-256 do pedido de release aprovado

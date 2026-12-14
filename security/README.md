@@ -22,3 +22,13 @@ Para uma sessão de cliente dedicada, o PostgreSQL pode aplicar um binding
 `sslmode=verify-full` no cliente. A revisão inclui regras anteriores que
 possam corresponder à mesma ligação. As regras e certificados atuais são
 inventariados antes de planear qualquer mudança.
+
+O [pedido security-operation](../examples/valid/security-operation.json) fixa
+a instância, o catálogo, o binding, a fingerprint da CA e os digests do
+material autorizado. O runner privado aceita
+`postgresctl admin stage-security <request_sha256>` e guarda o recibo de
+preparação. Configure `PGMANAGER_CLIENT_CA_ROOT/<instância>` e
+`PGMANAGER_PKI_STATE`; coloque o CSR como `<sha256>.csr` e o certificado
+anterior como `<fingerprint>.pem`. O certificado emitido permanece no arquivo
+da CA. O recibo de preparação identifica o material preparado no host, e a
+distribuição e o reload seguem a janela operacional aprovada.
