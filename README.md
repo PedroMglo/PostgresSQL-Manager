@@ -1,0 +1,52 @@
+# PostgreSQL Manager
+
+Ferramentas para estudar, administrar e recuperar um cluster PostgreSQL 18 com
+pgvector. O projeto parte do código de operação do PostgreSQL local.
+
+- `postgresctl` consulta bases, roles, ligações, locks, métricas e configuração.
+- `sql/diagnostics/` contém as consultas usadas pela CLI.
+- `config/environments/fedora-local/compose.yml` descreve o serviço Docker para
+  um cluster existente. O arranque exige um PGDATA PostgreSQL 18 válido.
+- `tests/` contém testes unitários e um ensaio de backup/restauro com dados
+  sintéticos num container sem portas e sem rede.
+
+## Diagnóstico local
+
+Com acesso administrativo ao Docker, indique o container que pretende consultar.
+
+```sh
+export POSTGRES_OPS_CONTAINER=postgresql-manager
+./postgresctl health
+./postgresctl databases
+./postgresctl roles
+./postgresctl --help
+```
+
+As consultas usam transações de leitura. `inventory --json` recolhe metadados,
+incluindo nomes e permissões. Guarde a saída numa pasta privada.
+
+```sh
+mkdir -p -m 700 local
+(umask 077; ./postgresctl inventory --json > local/inventory.json)
+```
+
+Os snapshots para estudo ficam em `local/`. O manifesto de cada captura associa
+as bases aos ficheiros SQL de esquema. Dumps com dados, credenciais e chaves
+pertencem ao armazenamento privado da instância. Cada projeto consumidor gere as
+suas migrações e os seus dados.
+
+## Configuração e testes
+
+`POSTGRES_WORKLOAD_ROOT` aponta para a raiz existente com `data/` e `secrets/`.
+`POSTGRES_OPS_CONTAINER` define o container e `POSTGRES_CONSUMERS_NETWORK`
+seleciona a rede Docker externa. Valide o Compose sem arrancar o serviço.
+
+```sh
+POSTGRES_WORKLOAD_ROOT=/caminho/do/workload \
+  docker compose -f config/environments/fedora-local/compose.yml config --quiet
+make test lint
+```
+
+Os backups cifrados usam `POSTGRES_OPS_STATE`. Defina
+`POSTGRES_OPS_OFFSITE_MOUNT` para a cópia num disco independente montado.
+`restore-test` ensaia a recuperação num cluster descartável.

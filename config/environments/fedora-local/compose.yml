@@ -1,0 +1,44 @@
+name: postgres
+services:
+  postgres:
+    # Imagem PostgreSQL 18.7 com pgvector, fixada por digest.
+    image: pgvector/pgvector:pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+    container_name: ${POSTGRES_OPS_CONTAINER:-postgresql-manager}
+    restart: unless-stopped
+    # Recusar um volume ausente/vazio; nunca executar initdb neste deployment.
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - 'test -s "$$PGDATA/global/pg_control" && test "$$(cat "$$PGDATA/PG_VERSION")" = 18 || { echo "Cluster existente PG18 em falta; arranque recusado" >&2; exit 78; }; exec docker-entrypoint.sh postgres'
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      PGDATA: /var/lib/postgresql/18/docker
+    ports: ["127.0.0.1:5432:5432"]
+    networks:
+      default: {}
+      consumers:
+        aliases: [postgres.localhost]
+    volumes:
+      - ${POSTGRES_WORKLOAD_ROOT:?definir a raiz do workload}/data:/var/lib/postgresql:Z
+    secrets: [postgres_password]
+    healthcheck:
+      test: [CMD-SHELL, "gosu postgres pg_isready -U postgres -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    security_opt: [no-new-privileges:true]
+    cpus: "2.5"
+    mem_limit: 3g
+    mem_reservation: 768m
+    pids_limit: 1024
+    shm_size: 256mb
+    stop_grace_period: 60s
+secrets:
+  postgres_password:
+    file: ${POSTGRES_WORKLOAD_ROOT:?definir a raiz do workload}/secrets/postgres_password
+networks:
+  consumers:
+    external: true
+    name: ${POSTGRES_CONSUMERS_NETWORK:-postgres-consumers}

@@ -1,0 +1,3 @@
+SELECT name,setting,unit,context,source,pending_restart FROM pg_settings
+ WHERE name ~ '^(shared_buffers|effective_cache_size|work_mem|maintenance_work_mem|max_connections|max_worker_processes|max_parallel_workers|max_parallel_workers_per_gather|random_page_cost|effective_io_concurrency|checkpoint_timeout|checkpoint_completion_target|max_wal_size|min_wal_size|wal_compression|autovacuum|default_statistics_target|idle_in_transaction_session_timeout|statement_timeout|track_io_timing|track_wal_io_timing|log_min_duration_statement|archive_mode|wal_level|logging_collector|listen_addresses|password_encryption|shared_preload_libraries|ssl|port|data_directory|config_file|hba_file|ident_file)$'
+ ORDER BY name;
