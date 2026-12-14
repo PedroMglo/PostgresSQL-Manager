@@ -1,0 +1,136 @@
+"""Leitura de objetos Git imutáveis e decisão administrativa por PR."""
+
+import re
+import subprocess
+
+from .contracts import ROOT, Invalid, digest, load, plan, read, request, validate
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], timeout=30)
+
+
+def revision():
+    return git("rev-parse", "HEAD").decode().strip()
+
+
+def local_files(directory):
+    root = ROOT / directory
+    if not root.is_dir():
+        return []
+    return sorted(p for p in root.rglob("*") if p.is_file() or p.is_symlink())
+
+
+def authority():
+    policy = read(ROOT / "policies/authority.json")
+    validate(policy, "policy")
+    return policy
+
+
+def path_for(item):
+    return f"requests/{item['project']}/{item['id']}.json"
+
+
+def decision_path(value):
+    action = value["action"]
+    return f"decisions/{value['request_sha256']}.{action}.json"
+
+
+def validate_decision(value, policy):
+    validate(value, "decision")
+    item = request(value["request"])
+    project = policy["projects"].get(item["project"])
+    if (
+        not project
+        or value["source"]["repository"] != project["repository"]
+        or value["source"]["path"] != path_for(item)
+        or digest(item) != value["request_sha256"]
+    ):
+        raise Invalid("Decisão fora da autoridade ou do hash da origem")
+    if value["action"] == "revoke" and value["request"]["operation"] != "grant":
+        raise Invalid("A revogação v1 é reservada a pedidos DCL")
+    return value
+
+
+def load_tree(policy):
+    items = {}
+    for path in local_files("requests"):
+        if path.name == ".gitkeep":
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        value = request(read(path))
+        project = policy["projects"].get(value["project"])
+        if (
+            rel != path_for(value)
+            or not project
+            or project != {"repository": policy["repository"], "branch": "main"}
+        ):
+            raise Invalid("Origem local do pedido não registada")
+        items[digest(value)] = value
+    decisions = {}
+    for path in local_files("decisions"):
+        if path.name == ".gitkeep":
+            continue
+        value = validate_decision(read(path), policy)
+        rel = path.relative_to(ROOT).as_posix()
+        if rel != decision_path(value):
+            raise Invalid("Caminho de decisão incompatível")
+        decisions[rel] = value
+    verify_decision_graph(decisions)
+    return items, decisions
+
+
+def verify_decision_graph(decisions):
+    approvals = {i["request_sha256"]: i for i in decisions.values() if i["action"] == "approve"}
+    issues = [i["issue"] for i in approvals.values()]
+    if len(issues) != len(set(issues)):
+        raise Invalid("Issue associado a múltiplos pedidos")
+    for record in decisions.values():
+        sha = record["request_sha256"]
+        if record["action"] == "revoke":
+            approval = approvals.get(sha)
+            if approval is None or record | {"action": "approve"} != approval:
+                raise Invalid("Revogação não referencia exatamente a aprovação")
+        if record["action"] == "reject" and sha in approvals:
+            raise Invalid("Pedido rejeitado e aprovado simultaneamente")
+    plan({sha: i["request"] for sha, i in approvals.items()})
+
+
+def immutable_changes(base, head):
+    changed = git("diff", "--name-status", "--no-renames", base, head, "--", "decisions/").decode()
+    for entry in changed.splitlines():
+        status, path = entry.split("\t", 1)
+        if status != "A" or not re.fullmatch(
+            r"decisions/[0-9a-f]{64}\.(approve|reject|revoke)\.json", path
+        ):
+            raise Invalid("O registo de decisões só admite adições")
+    return [entry.split("\t", 1)[1] for entry in changed.splitlines()]
+
+
+def prove_merge(api, path, value, policy, snapshot):
+    repo = policy["repository"]
+    raw = load(git("show", f"{snapshot}:{path}"))
+    if raw != value:
+        raise Invalid("Decisão local diverge de Git")
+    commit = (
+        git("log", "--first-parent", "-1", "--format=%H", snapshot, "--", path).decode().strip()
+    )
+    if not commit:
+        raise Invalid("Decisão sem commit")
+    parents = git("show", "-s", "--format=%P", commit).decode().split()
+    if not parents or path not in immutable_changes(parents[0], commit):
+        raise Invalid("Decisão não foi introduzida no merge verificado")
+    for summary in api.pages(f"repos/{repo}/commits/{commit}/pulls"):
+        number = summary["number"]
+        pull = api.get(f"repos/{repo}/pulls/{number}")
+        actor = (pull.get("merged_by") or {}).get("login")
+        if (
+            pull.get("merged")
+            and pull.get("merge_commit_sha") == commit
+            and pull["base"]["ref"] == "main"
+            and pull["base"]["repo"]["full_name"] == repo
+            and actor in policy["administrators"]
+            and api.permission(repo, actor) == "admin"
+        ):
+            return value | {"merge_commit": commit, "pr": number}
+    raise Invalid("Decisão sem merge autenticado de um administrador em main")

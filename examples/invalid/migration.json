@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "kind": "migration",
+  "id": "event_note",
+  "project": "demo",
+  "operation": "add_column",
+  "depends_on": [
+    "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+    "7dd694410d2004aeb88026925a11f4c931a0838f04ecff70dbc310ea8349caca",
+    "21cef73b000811955dc9616f01c674c5a5bf8b826150f36aaf5258edc4e94ce3"
+  ],
+  "spec": {
+    "database": "demo__data",
+    "schema": "managed",
+    "table": "events",
+    "column": {
+      "name": "note",
+      "type": "text",
+      "nullable": true
+    },
+    "sql": "SELECT 1"
+  }
+}

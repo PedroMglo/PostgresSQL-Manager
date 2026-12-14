@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "kind": "access",
+  "id": "writer_connect",
+  "project": "demo",
+  "operation": "grant",
+  "depends_on": [
+    "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+    "08e8b5b62597e02ff0a6553cd93c8b2da1702e5edfc6b20c1178d8482d36e3b0"
+  ],
+  "spec": {
+    "database": "demo__data",
+    "target": "database",
+    "grantee": "demo__writer",
+    "privilege": "CONNECT"
+  }
+}

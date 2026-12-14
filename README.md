@@ -50,3 +50,11 @@ make test lint
 Os backups cifrados usam `POSTGRES_OPS_STATE`. Defina
 `POSTGRES_OPS_OFFSITE_MOUNT` para a cópia num disco independente montado.
 `restore-test` ensaia a recuperação num cluster descartável.
+
+## Governação v1
+
+- [Arquitetura, autoridade e ciclo do pedido](docs/ARCHITECTURE.md)
+- [Contratos v1, operações e privilégios](docs/CONTRACTS.md)
+- [Ativação de main, Projects e runner](docs/ACTIVATION.md)
+- [Testes isolados, operações, adoção e recuperação](docs/OPERATIONS.md)
+- [Agent Harness](docs/AGENT-HARNESS.md)

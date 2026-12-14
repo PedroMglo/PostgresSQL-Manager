@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kind": "schema",
+  "id": "managed",
+  "project": "demo",
+  "operation": "create",
+  "depends_on": [
+    "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57"
+  ],
+  "spec": {
+    "database": "demo__data",
+    "schema": "managed",
+    "purpose": "managed",
+    "sql": "SELECT 1"
+  }
+}

@@ -1,0 +1,102 @@
+"""Recibos Ed25519 verificáveis pela autoridade de origem."""
+
+import base64
+import binascii
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .contracts import Invalid, canonical, digest, validate
+
+MAX_AGE = timedelta(hours=2)
+
+
+def crypto(mode, key, payload, signature=None):
+    with TemporaryDirectory(prefix="pgmanager-receipt-") as area:
+        root = Path(area)
+        data = root / "payload"
+        data.write_bytes(payload)
+        args = ["openssl", "pkeyutl", mode, "-rawin", "-inkey", str(key), "-in", str(data)]
+        if signature is not None:
+            sign = root / "signature"
+            sign.write_bytes(signature)
+            args += ["-pubin", "-sigfile", str(sign)]
+        result = subprocess.run(args, timeout=10, capture_output=True)
+        if result.returncode:
+            raise Invalid("Falhou a operação de assinatura do recibo")
+        return result.stdout
+
+
+def sign(key, payload):
+    validate(payload, "receipt")
+    return {
+        "payload": payload,
+        "signature": base64.b64encode(crypto("-sign", key, canonical(payload))).decode(),
+    }
+
+
+def verify(envelope, key, binding, expected_revision, *, now=None):
+    now = now or datetime.now(timezone.utc)
+    validate(binding, "binding")
+    validate(envelope, "signed_receipt")
+    payload = envelope["payload"]
+    try:
+        signature = base64.b64decode(envelope["signature"], validate=True)
+    except binascii.Error:
+        raise Invalid("Assinatura malformada") from None
+    crypto("-verify", key, canonical(payload), signature)
+    age = now - datetime.fromisoformat(payload["verified_at"])
+    proof = payload["resource"]
+    expected = binding["resource"]
+    if (
+        payload["status"] != "VERIFIED"
+        or payload["pre"] != "PASS"
+        or payload["post"] != "PASS"
+        or payload["manager_commit"] != expected_revision
+        or not timedelta(0) <= age <= MAX_AGE
+        or (payload.get("expires_at") and datetime.fromisoformat(payload["expires_at"]) <= now)
+        or payload["project"] != binding["project"]
+        or payload["instance"] != binding["instance"]
+        or payload["request_sha256"] != binding["request_sha256"]
+        or digest(envelope) != binding["receipt_sha256"]
+        or proof
+        != {
+            "kind": "access",
+            "target": "database",
+            "privilege": "CONNECT",
+            "database": expected["database"],
+            "grantee": expected["role"],
+        }
+    ):
+        raise Invalid("Prova fora do âmbito, expirada ou revisão obsoleta")
+    return payload
+
+
+def payload(sha, grant, state, policy, revision, run, now):
+    item = grant["request"]
+    spec = item["spec"]
+    identity = {
+        key: spec[key]
+        for key in ("database", "schema", "name", "target", "grantee", "privilege")
+        if key in spec
+    }
+    value = {
+        "version": 1,
+        "project": item["project"],
+        "instance": policy["instance"],
+        "request_sha256": sha,
+        "manager_commit": revision,
+        "decision_commit": grant["merge_commit"],
+        "decision_pr": grant["pr"],
+        "issue": grant["issue"],
+        "status": "VERIFIED",
+        "pre": state["pre"],
+        "post": state["post"],
+        "verified_at": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "resource": {"kind": item["kind"], **identity},
+        "run": run,
+    }
+    if "expires_at" in item:
+        value["expires_at"] = item["expires_at"]
+    return value
