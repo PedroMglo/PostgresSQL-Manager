@@ -1,0 +1,8 @@
+%syntax-version=1.0.0
+%project=synthetic
+
+base 2026-01-01T10:00:00Z Fixture <fixture@example.invalid>
+objects [base] 2026-01-01T10:01:00Z Fixture <fixture@example.invalid>
+@v1 2026-01-01T10:02:00Z Fixture <fixture@example.invalid>
+broken [objects] 2026-01-01T10:03:00Z Fixture <fixture@example.invalid>
+@broken 2026-01-01T10:04:00Z Fixture <fixture@example.invalid>

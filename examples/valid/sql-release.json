@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kind": "sql-release",
+  "operation": "deploy",
+  "project": "example",
+  "id": "fixture_v1",
+  "depends_on": [],
+  "spec": {
+    "instance": "test-dev",
+    "environment": "dev",
+    "binding": "dev-release",
+    "database": "example__app",
+    "schema": "fixture",
+    "registry": "fixture_registry",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "plan_dir": "database",
+    "tag": "@v1",
+    "catalog_sha256": "74c826ebc00d2e49c57ea70c92842c5cbf8ff2f4b84c493d848c3542af31f9c2"
+  }
+}

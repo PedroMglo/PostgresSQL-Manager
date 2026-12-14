@@ -209,6 +209,9 @@ def ensure_relation(api, issue_path, relation, related, relation_id):
 
 def publish(api, policy, found):
     root = f"repos/{policy['repository']}"
+    if any(value["kind"] == "sql-release" for value, _ in found.values()):
+        if api.get(root).get("visibility") != "private":
+            raise Invalid("Pedidos de release requerem autoridade GitHub privada")
     all_issues = list(api.pages(root + "/issues?state=all"))
     known = {}
     parents = {}

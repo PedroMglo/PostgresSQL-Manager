@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.postgresql-manager.dev/v1/sql-release.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "kind",
+    "operation",
+    "project",
+    "id",
+    "depends_on",
+    "spec"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "kind": {
+      "const": "sql-release"
+    },
+    "operation": {
+      "const": "deploy"
+    },
+    "project": {
+      "$ref": "common.schema.json#/$defs/project"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/name"
+    },
+    "depends_on": {
+      "type": "array",
+      "maxItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.schema.json#/$defs/digest"
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "plan_dir",
+        "tag",
+        "catalog_sha256",
+        "instance",
+        "environment",
+        "binding",
+        "registry",
+        "database",
+        "schema"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "control-plane-common.schema.json#/$defs/sha"
+        },
+        "plan_dir": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+$",
+          "maxLength": 200
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^@[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$"
+        },
+        "catalog_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "dev_receipt_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "instance": {
+          "$ref": "control-plane-common.schema.json#/$defs/id"
+        },
+        "environment": {
+          "$ref": "control-plane-common.schema.json#/$defs/environment"
+        },
+        "binding": {
+          "$ref": "control-plane-common.schema.json#/$defs/id"
+        },
+        "registry": {
+          "$ref": "control-plane-common.schema.json#/$defs/identifier"
+        },
+        "database": {
+          "$ref": "control-plane-common.schema.json#/$defs/identifier"
+        },
+        "schema": {
+          "$ref": "control-plane-common.schema.json#/$defs/identifier"
+        }
+      },
+      "if": {
+        "properties": {
+          "environment": {
+            "const": "prd"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "dev_receipt_sha256"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "dev_receipt_sha256"
+          ]
+        }
+      }
+    }
+  }
+}

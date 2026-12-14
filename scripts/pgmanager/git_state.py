@@ -1,13 +1,20 @@
 """Leitura de objetos Git imutáveis e decisão administrativa por PR."""
 
+import os
 import re
 import subprocess
+from pathlib import Path
 
 from .contracts import ROOT, Invalid, digest, load, plan, read, request, validate
 
 
+def authority_root():
+    configured = os.environ.get("PGMANAGER_AUTHORITY_ROOT")
+    return Path(configured).resolve(strict=True) if configured else ROOT
+
+
 def git(*args):
-    return subprocess.check_output(["git", "-C", str(ROOT), *args], timeout=30)
+    return subprocess.check_output(["git", "-C", str(authority_root()), *args], timeout=30)
 
 
 def revision():
@@ -15,14 +22,14 @@ def revision():
 
 
 def local_files(directory):
-    root = ROOT / directory
+    root = authority_root() / directory
     if not root.is_dir():
         return []
     return sorted(p for p in root.rglob("*") if p.is_file() or p.is_symlink())
 
 
 def authority():
-    policy = read(ROOT / "policies/authority.json")
+    policy = read(authority_root() / "policies/authority.json")
     validate(policy, "policy")
     return policy
 
@@ -57,7 +64,7 @@ def load_tree(policy):
     for path in local_files("requests"):
         if path.name == ".gitkeep":
             continue
-        rel = path.relative_to(ROOT).as_posix()
+        rel = path.relative_to(authority_root()).as_posix()
         value = request(read(path))
         project = policy["projects"].get(value["project"])
         if (
@@ -72,7 +79,7 @@ def load_tree(policy):
         if path.name == ".gitkeep":
             continue
         value = validate_decision(read(path), policy)
-        rel = path.relative_to(ROOT).as_posix()
+        rel = path.relative_to(authority_root()).as_posix()
         if rel != decision_path(value):
             raise Invalid("Caminho de decisão incompatível")
         decisions[rel] = value

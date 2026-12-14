@@ -23,6 +23,7 @@ KINDS = (
     "index",
     "extension",
     "migration",
+    "sql-release",
 )
 SCHEMA_BASE = "https://postgresql-manager.invalid/v1/"
 MAX_BYTES = 65536
@@ -173,6 +174,8 @@ def resource_key(item):
             fields = (s["database"], s["schema"], s["name"])
         case "extension":
             fields = (s["database"], s["name"])
+        case "sql-release":
+            fields = (s["instance"], s["database"], s["schema"], s["tag"])
         case "migration":
             fields = (s["database"], s["schema"], s["table"], s["column"]["name"])
     return (kind, *fields)
@@ -182,6 +185,8 @@ def immediate_requirements(item):
     s = item["spec"]
     kind = item["kind"]
     required = set()
+    if kind == "sql-release":
+        return required
     if "database" in s:
         required.add(("database", s["database"]))
     if kind != "schema" and "schema" in s:
@@ -233,7 +238,9 @@ def plan(items):
                 or not items[by_key["role", s["member"]]]["spec"]["login"]
             ):
                 raise Invalid("Apenas membros LOGIN em grupos NOLOGIN")
-        if "schema" in s and kind != "schema":
+        if any(items[d]["kind"] == "sql-release" for d in deps):
+            raise Invalid("Dependências SQL pertencem ao plano Sqitch")
+        if "schema" in s and kind not in {"schema", "sql-release"}:
             purpose = items[by_key["schema", s["database"], s["schema"]]]["spec"]["purpose"]
             if kind in ("table", "index", "migration") and purpose != "managed":
                 raise Invalid("DDL administrativo confinado a schemas managed")

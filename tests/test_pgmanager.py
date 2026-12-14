@@ -17,7 +17,7 @@ class Contracts(unittest.TestCase):
     def setUp(self):
         self.items = fixture(digest)
 
-    def test_examples_all_ten_types_and_plan(self):
+    def test_examples_all_contract_types_and_plan(self):
         for kind in KINDS:
             with self.subTest(kind=kind):
                 self.assertEqual(

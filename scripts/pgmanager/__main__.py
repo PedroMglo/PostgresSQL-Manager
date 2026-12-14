@@ -11,9 +11,10 @@ from datetime import datetime, timezone
 
 import psycopg
 
-from .contracts import ROOT, Invalid, canonical, load, read
+from .contracts import Invalid, canonical, load, read
 from .git_state import (
     authority,
+    authority_root,
     immutable_changes,
     load_tree,
     prove_merge,
@@ -32,7 +33,7 @@ from .github import (
     report,
     validate_origin,
 )
-from .postgres import Blocked, Drift, Postgres
+from .postgres import Blocked, Postgres
 from .projects import sync_projects
 from .receipts import payload, sign, verify
 from .reconcile import reconcile
@@ -126,7 +127,8 @@ def verify_authority_snapshot(api, policy, snapshot):
     repo = policy["repository"]
     main_protection(api, repo, snapshot)
     worktree = subprocess.check_output(
-        ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], timeout=10
+        ["git", "-C", str(authority_root()), "status", "--porcelain", "--untracked-files=no"],
+        timeout=10,
     )
     if worktree:
         raise Invalid("Requer checkout imutável sem alterações locais")
@@ -134,7 +136,7 @@ def verify_authority_snapshot(api, policy, snapshot):
         [
             "git",
             "-C",
-            str(ROOT),
+            str(authority_root()),
             "log",
             "--first-parent",
             "--diff-merges=first-parent",
@@ -177,6 +179,9 @@ def deploy(api, policy, snapshot):
     ):
         raise Blocked("Execução operacional requer opt-in e snapshot de main")
     approvals, withdrawals, rejections = verify_authority_snapshot(api, policy, snapshot)
+    approvals = {
+        sha: grant for sha, grant in approvals.items() if grant["request"]["kind"] != "sql-release"
+    }
     run = os.environ["GITHUB_RUN_ID"]
     key = os.environ["PGMANAGER_RECEIPT_KEY_FILE"]
     repo = policy["repository"]
@@ -234,7 +239,7 @@ def deploy(api, policy, snapshot):
     return int(any(s["status"] in ("FAILED", "DRIFT", "BLOCKED") for s in states.values()))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("validate")
@@ -245,6 +250,8 @@ def main():
     discovery.add_argument("--issue", default=0, type=int)
     sub.add_parser("projects")
     sub.add_parser("deploy")
+    release = sub.add_parser("deploy-release")
+    release.add_argument("request_sha256")
     sub.add_parser("verify-main")
     comparison = sub.add_parser("shadow")
     comparison.add_argument("contract")
@@ -253,7 +260,7 @@ def main():
     verification.add_argument("binding")
     verification.add_argument("public_key")
     verification.add_argument("main_sha")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
             from pathlib import Path
@@ -293,8 +300,14 @@ def main():
             sync_projects(api, GitHub(os.environ.get("PROJECTS_TOKEN")), policy)
         elif args.command == "deploy":
             return deploy(api, policy, revision())
+        elif args.command == "deploy-release":
+            from postgres_manager.deployments.release import deploy_release
+
+            return deploy_release(
+                api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
         return 0
-    except (Invalid, GitHubError, Blocked, Drift) as error:
+    except (ValueError, RuntimeError) as error:
         print(str(error), file=sys.stderr)
     except (psycopg.Error, OSError, subprocess.SubprocessError, KeyError):
         print(

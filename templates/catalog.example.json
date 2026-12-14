@@ -1,0 +1,30 @@
+{
+  "contract": "postgres-manager.catalog.v1",
+  "instances": [
+    {"id": "test-dev", "environment": "dev", "system_identifier": "1001", "major": 18},
+    {"id": "test-prd", "environment": "prd", "system_identifier": "1002", "major": 18}
+  ],
+  "projects": [
+    {"id": "example-dev", "environment": "dev", "repository": "example/consumer"},
+    {"id": "example-prd", "environment": "prd", "repository": "example/consumer"}
+  ],
+  "roles": [
+    {"id": "dev-owner", "project": "example-dev", "instance": "test-dev", "name": "example__owner", "login": false, "classification": "manager"},
+    {"id": "dev-deploy", "project": "example-dev", "instance": "test-dev", "name": "example__deploy", "login": true, "classification": "manager"},
+    {"id": "prd-owner", "project": "example-prd", "instance": "test-prd", "name": "example__owner", "login": false, "classification": "manager"}
+  ],
+  "databases": [
+    {"id": "dev-app", "project": "example-dev", "instance": "test-dev", "name": "example__app", "owner": "dev-owner", "classification": "manager"},
+    {"id": "prd-app", "project": "example-prd", "instance": "test-prd", "name": "example__app", "owner": "prd-owner", "classification": "manager"}
+  ],
+  "schemas": [
+    {"id": "dev-migrations", "project": "example-dev", "instance": "test-dev", "database": "dev-app", "name": "fixture", "owner": "dev-deploy", "object_manager": "sqitch", "classification": "manager"},
+    {"id": "dev-raw", "project": "example-dev", "instance": "test-dev", "database": "dev-app", "name": "raw", "owner": "dev-owner", "object_manager": "dlt", "classification": "external"}
+  ],
+  "extensions": [],
+  "memberships": [],
+  "grants": [],
+  "bindings": [
+    {"id": "dev-release", "project": "example-dev", "instance": "test-dev", "database": "dev-app", "schema": "dev-migrations", "role": "dev-deploy", "manager": "sqitch"}
+  ]
+}
