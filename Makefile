@@ -3,7 +3,7 @@
 test:
 	python3 -m unittest discover -s tests -v
 lint:
-	ruff check scripts tests
-	ruff format --check scripts tests
+	ruff check src scripts tests
+	ruff format --check src scripts tests
 health inventory backup restore-test:
 	./postgresctl $@ --json
