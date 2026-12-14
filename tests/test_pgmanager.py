@@ -178,11 +178,42 @@ class Authorization(unittest.TestCase):
                 self.actual_sha = actual_sha
 
             def pages(self, path):
+                if path.endswith("/statuses"):
+                    return [
+                        {
+                            "id": 1,
+                            "context": "approval",
+                            "created_at": "2030-01-01",
+                            "state": "success",
+                            "creator": {"login": github.BOT},
+                            "target_url": "https://github.com/example/manager/actions/runs/234",
+                        }
+                    ]
+                if path.endswith("/reviews"):
+                    return [
+                        {
+                            "user": {"login": "reviewer"},
+                            "state": "APPROVED",
+                            "commit_id": "d" * 40,
+                            "submitted_at": "2030-01-01",
+                        }
+                    ]
                 return [{"number": 15}]
 
             def get(self, path):
+                if "/actions/runs/" in path:
+                    return {
+                        "event": "pull_request_target",
+                        "path": ".github/workflows/approval.yml",
+                        "conclusion": "success",
+                        "created_at": "2030-01-01",
+                    }
                 return {
                     "merged": True,
+                    "merged_at": "2030-01-02",
+                    "number": 15,
+                    "head": {"sha": "d" * 40},
+                    "user": {"login": "author"},
                     "merge_commit_sha": self.actual_sha,
                     "merged_by": {"login": "admin"},
                     "base": {"ref": "main", "repo": {"full_name": "example/manager"}},

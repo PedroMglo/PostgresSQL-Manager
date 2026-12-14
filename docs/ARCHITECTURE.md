@@ -28,7 +28,10 @@ PostgreSQL guarda o journal de efeitos na base administrativa e nas bases criada
    indeferimento e `/revoke` referencia um grant exato. O PR é restrito ao registo.
 3. Um administrador autorizado efetua o merge segundo o ruleset. O runner associa
    a introdução do ficheiro ao PR e confirma permissão, proteção e SHA da main.
-   Uma alteração na main interrompe a execução e o próximo run volta a ler o registo.
+   O workflow confiável publica o estado approval no head exato do PR. A
+   reconciliação valida que a revisão independente e o estado de aprovação
+   autenticado precederam o merge. Uma alteração na main interrompe a execução
+   e o próximo run volta a ler o registo.
 4. PRE valida dependências e identidade física. A criação transacional insere o OID
    no commit em que confirma POST. Database usa um nome de staging imprevisível
    persistido antes de CREATE DATABASE, com ligações desativadas. ACL, rename,

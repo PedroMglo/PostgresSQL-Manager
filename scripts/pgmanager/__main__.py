@@ -42,11 +42,11 @@ def api_client():
     return GitHub(os.environ.get("GH_TOKEN"))
 
 
-def check_pull(api, policy, number):
+def check_pull(api, policy, number, expected_head):
     repo = policy["repository"]
     pull = api.get(f"repos/{repo}/pulls/{number}")
-    if pull["base"]["ref"] != "main":
-        raise Invalid("PR de autorização fora de main")
+    if pull["base"]["ref"] != "main" or pull["head"]["sha"] != expected_head:
+        raise Invalid("Base ou revisão do PR mudou")
     paths = list(api.pages(f"repos/{repo}/pulls/{number}/files"))
     if len(paths) != pull["changed_files"]:
         raise Invalid("Não foi possível verificar todos os ficheiros do PR")
@@ -67,6 +67,9 @@ def check_pull(api, policy, number):
         raise Invalid("PR de decisão deve originar no repositório administrativo")
     files = validate_candidate(api, policy, number, pull["head"]["sha"], decisions, base)
     verify_decision_graph(base | files)
+    current = api.get(f"repos/{repo}/pulls/{number}")
+    if current["head"]["sha"] != expected_head or current["base"]["ref"] != "main":
+        raise Invalid("PR mudou durante a validação")
 
 
 def validate_candidate(api, policy, number, head, changes, base):
@@ -259,6 +262,7 @@ def main():
     check.add_argument("--base")
     review = sub.add_parser("verify-pr")
     review.add_argument("number", type=int)
+    review.add_argument("--head", required=True)
     discovery = sub.add_parser("requests")
     discovery.add_argument("--issue", default=0, type=int)
     sub.add_parser("projects")
@@ -302,7 +306,7 @@ def main():
             return 0
         api = api_client()
         if args.command == "verify-pr":
-            check_pull(api, policy, args.number)
+            check_pull(api, policy, args.number, args.head)
         elif args.command == "verify-main":
             main_protection(api, policy["repository"], revision())
         elif args.command == "requests":
