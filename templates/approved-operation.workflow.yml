@@ -8,11 +8,13 @@ on:
         options: [deploy-release, adopt-catalog, stage-security, execute-maintenance]
         required: true
       request_sha256:
-        description: SHA-256 do pedido de release aprovado
+        description: SHA-256 do pedido aprovado
         type: string
         required: true
 permissions:
   contents: read
+  actions: read
+  statuses: read
   issues: write
   pull-requests: read
 concurrency:

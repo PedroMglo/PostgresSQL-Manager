@@ -87,6 +87,9 @@
         },
         "schema": {
           "$ref": "control-plane-common.schema.json#/$defs/identifier"
+        },
+        "dev_binding": {
+          "$ref": "control-plane-common.schema.json#/$defs/id"
         }
       },
       "if": {
@@ -98,13 +101,23 @@
       },
       "then": {
         "required": [
-          "dev_receipt_sha256"
+          "dev_receipt_sha256",
+          "dev_binding"
         ]
       },
       "else": {
         "not": {
-          "required": [
-            "dev_receipt_sha256"
+          "anyOf": [
+            {
+              "required": [
+                "dev_receipt_sha256"
+              ]
+            },
+            {
+              "required": [
+                "dev_binding"
+              ]
+            }
           ]
         }
       }

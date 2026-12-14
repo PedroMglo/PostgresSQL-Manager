@@ -26,18 +26,21 @@ com a instalação nativa Sqitch antes de disponibilizar as credenciais de
 deployment. O bootstrap pode usar uma role sob custódia do administrador e
 um plano fixo sem operações de negócio. Retire a capacidade CREATE na base
 antes de executar o primeiro plano do consumidor. A verificação exige schema
-e registry próprios, CONNECT, ausência de memberships e de CREATE noutros
-schemas. Para verificar a identidade física, conceda à role apenas EXECUTE
-sobre `pg_control_system()` se a instalação o exigir.
+e registry próprios, CONNECT, ausência de memberships e de escrita ou
+autoridade de alteração sobre objetos fora dos schemas autorizados. Para
+verificar a identidade física, conceda à role apenas EXECUTE sobre
+`pg_control_system()` se a instalação o exigir.
 
 O runner usa `PGMANAGER_AUTHORITY_ROOT` para o checkout privado verificado,
 `PGMANAGER_CATALOG_FILE` para o catálogo, `PGMANAGER_SOURCE_ROOT` para os
 clones `<owner>/<repo>`, e `PGMANAGER_RELEASE_STATE` para os recibos.
 `PGMANAGER_RECEIPT_KEY_FILE` aponta para a chave Ed25519 privada. Na promoção
-PRD, a decisão inclui o hash do recibo DEV. Configure
+PRD, a decisão inclui o binding DEV e o hash do recibo DEV. Configure
 `PGMANAGER_DEV_RECEIPT_FILE` e `PGMANAGER_DEV_RECEIPT_PUBLIC_KEY_FILE`. A assinatura
 tem de corresponder à revisão SQL, ao repositório e à tag, comprovados em DEV
-por uma instância distinta.
+por uma instância distinta. Cada execução grava o recibo como
+`<pedido-sha256>.<recibo-sha256>.json`, conservando a evidência utilizada
+por pedidos de promoção anteriores.
 
 ## Evidência do motor
 
@@ -46,6 +49,13 @@ e registry. A fixture aplicou tabela, view, função, procedure, trigger,
 índice e constraints, repetiu a tag sem alterar o estado e verificou os
 objetos. A migração negada abortou dentro da sua transação. As tabelas
 `changes`, `tags` e `events` do registry fornecem o histórico nativo.
+
+O ensaio integrado executa DEV, emite o recibo Ed25519 e valida a sua
+promoção a PRD numa segunda instância. Inclui rejeição de recibo ou binding
+incorretos e de uma role com escrita num schema de outro gestor. Os clusters
+e as ligações Unix são reais e descartáveis. A resposta da autoridade GitHub
+é simulada no ensaio, com testes separados de validação da revisão protegida.
+
 
 O [modelo de workflow](../templates/approved-operation.workflow.yml) destina-se
 ao repositório privado. Configure `PGMANAGER_CODE_ROOT` como checkout do código
