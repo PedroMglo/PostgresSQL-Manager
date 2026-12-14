@@ -14,6 +14,7 @@ python -m pip install -r requirements.txt ruff==0.15.16
 make test lint
 POSTGRES_WORKLOAD_ROOT=/tmp/postgres-workload docker compose -f config/environments/fedora-local/compose.yml config --quiet
 python tests/manager_smoke.py
+python tests/manager_mtls.py
 python tests/smoke.py
 python -m scripts.pgmanager validate
 ~~~
