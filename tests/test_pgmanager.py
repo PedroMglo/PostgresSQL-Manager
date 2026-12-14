@@ -1,3 +1,4 @@
+import base64
 import copy
 import subprocess
 import tempfile
@@ -135,9 +136,18 @@ class Authorization(unittest.TestCase):
             github.assert_ticket(self.issue | {"user": {"login": "admin"}}, self.grant)
 
         class API:
+            def __init__(self, *, signed_rule=True, verified=True):
+                self.signed_rule = signed_rule
+                self.verified = verified
+
             def get(self, path):
                 if path.endswith("/branches/main") and "/rules/" not in path:
                     return {"protected": True, "commit": {"sha": "a" * 40}}
+                if "/commits/" in path:
+                    return {
+                        "sha": path.rsplit("/", 1)[-1],
+                        "commit": {"verification": {"verified": self.verified, "reason": "valid"}},
+                    }
                 return [
                     {
                         "type": "pull_request",
@@ -159,11 +169,15 @@ class Authorization(unittest.TestCase):
                     },
                     {"type": "deletion"},
                     {"type": "non_fast_forward"},
+                    *([{"type": "required_signatures"}] if self.signed_rule else []),
                 ]
 
         github.main_protection(API(), "example/manager", "a" * 40)
         with self.assertRaises(github.GitHubError):
             github.main_protection(API(), "example/manager", "b" * 40)
+        for api in (API(signed_rule=False), API(verified=False)):
+            with self.assertRaises(github.GitHubError):
+                github.main_protection(api, "example/manager", "a" * 40)
 
     def test_provenance_matches_merge_commit_and_actual_admin(self):
         value = self.grant
@@ -173,9 +187,10 @@ class Authorization(unittest.TestCase):
         outputs = [canonical(value), commit.encode(), base.encode(), f"A\t{path}\n".encode()]
 
         class API:
-            def __init__(self, permission, actual_sha):
+            def __init__(self, permission, actual_sha, unsigned=None):
                 self.role = permission
                 self.actual_sha = actual_sha
+                self.unsigned = unsigned
 
             def pages(self, path):
                 if path.endswith("/statuses"):
@@ -201,6 +216,14 @@ class Authorization(unittest.TestCase):
                 return [{"number": 15}]
 
             def get(self, path):
+                if "/commits/" in path:
+                    sha = path.rsplit("/", 1)[-1]
+                    return {
+                        "sha": sha,
+                        "commit": {
+                            "verification": {"verified": sha != self.unsigned, "reason": "valid"}
+                        },
+                    }
                 if "/actions/runs/" in path:
                     return {
                         "event": "pull_request_target",
@@ -232,6 +255,55 @@ class Authorization(unittest.TestCase):
                 self.assertRaises(Invalid),
             ):
                 prove_merge(API(permission, actual), path, value, self.policy, commit)
+        for unsigned in (commit, "d" * 40):
+            with (
+                patch("scripts.pgmanager.git_state.git", side_effect=outputs),
+                self.assertRaises(Invalid),
+            ):
+                prove_merge(
+                    API("admin", commit, unsigned=unsigned), path, value, self.policy, commit
+                )
+
+    def test_automation_publishes_only_a_verified_decision_commit(self):
+        snapshot = "b" * 40
+        branch = f"automation/pg-approve-{self.sha}"
+        path = decision_path(self.grant)
+        writes = []
+        calls = []
+
+        class API:
+            def pages(self, endpoint):
+                return []
+
+            def send(self, method, endpoint, body):
+                writes.append((method, endpoint, body))
+
+            def graphql(self, query, **variables):
+                calls.append(variables["input"])
+                return {
+                    "createCommitOnBranch": {
+                        "commit": {
+                            "oid": "c" * 40,
+                            "signature": self.signature,
+                        }
+                    }
+                }
+
+        api = API()
+        api.signature = None
+        with self.assertRaises(github.GitHubError):
+            github.create_decision_pr(api, api, self.policy, self.grant, snapshot)
+        self.assertEqual([endpoint.rsplit("/", 1)[-1] for _, endpoint, _ in writes], ["refs"])
+
+        writes.clear()
+        api.signature = {"isValid": True, "state": "VALID"}
+        github.create_decision_pr(api, api, self.policy, self.grant, snapshot)
+        self.assertEqual(writes[-1][1], "repos/example/manager/pulls")
+        self.assertEqual(writes[-1][2]["head"], branch)
+        self.assertEqual(calls[-1]["expectedHeadOid"], snapshot)
+        addition = calls[-1]["fileChanges"]["additions"][0]
+        self.assertEqual(addition["path"], path)
+        self.assertEqual(load(base64.b64decode(addition["contents"])), self.grant)
 
     def test_comment_must_be_unedited_and_scope_exact(self):
         comment = {

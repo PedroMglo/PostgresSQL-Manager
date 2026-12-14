@@ -19,6 +19,7 @@ from .git_state import (
     load_tree,
     prove_merge,
     revision,
+    verified_commit,
     verify_decision_graph,
 )
 from .github import (
@@ -59,6 +60,8 @@ def check_pull(api, policy, number, expected_head):
     ]
     if not decisions:
         return
+    if not verified_commit(api, repo, expected_head):
+        raise Invalid("A revisão da decisão exige assinatura verificada")
     if len(paths) != len(decisions) or len(decisions) > 40:
         raise Invalid("PR de decisão deve conter somente adições ao registo")
     main_protection(api, repo, revision())
