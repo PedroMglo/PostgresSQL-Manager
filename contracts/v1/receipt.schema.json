@@ -67,14 +67,7 @@
       ],
       "properties": {
         "kind": {
-          "anyOf": [
-            {
-              "$ref": "common.schema.json#/$defs/name"
-            },
-            {
-              "const": "sql-release"
-            }
-          ]
+          "$ref": "common.schema.json#/$defs/name"
         },
         "database": {
           "$ref": "common.schema.json#/$defs/name"
@@ -94,49 +87,7 @@
         "privilege": {
           "type": "string",
           "pattern": "^[A-Z]+$"
-        },
-        "instance": {
-          "$ref": "control-plane-common.schema.json#/$defs/id"
-        },
-        "environment": {
-          "$ref": "control-plane-common.schema.json#/$defs/environment"
-        },
-        "source_commit": {
-          "$ref": "control-plane-common.schema.json#/$defs/sha"
-        },
-        "source_repository": {
-          "$ref": "control-plane-common.schema.json#/$defs/repository"
-        },
-        "release_tag": {
-          "type": "string",
-          "pattern": "^@[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$"
-        },
-        "binding": {
-          "$ref": "control-plane-common.schema.json#/$defs/id"
-        },
-        "plan_dir": {
-          "type": "string",
-          "pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+$",
-          "maxLength": 200
         }
-      },
-      "if": {
-        "properties": {
-          "kind": {
-            "const": "sql-release"
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "instance",
-          "environment",
-          "source_commit",
-          "source_repository",
-          "release_tag",
-          "binding",
-          "plan_dir"
-        ]
       }
     },
     "run": {
