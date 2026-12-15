@@ -3,6 +3,61 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  open-postgres-review-prs:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/automation/open-postgres-review-prs' && github.repository == 'PedroMglo/PostgresSQL-Manager' && github.actor == 'PedroMglo' && github.triggering_actor == 'PedroMglo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: postgres-review-pr-publication
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Open review PRs for the already signed commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/branches/main" --jq '.protected')" = true
+
+          publish() {
+            local original="$1" sha="$2" branch="$3"
+            local current target existing title body
+            current=$(gh api "$repo/pulls/$original")
+            jq -e --arg sha "$sha" --arg repository "$GITHUB_REPOSITORY" '
+              .state == "open" and .base.ref == "main" and
+              .head.sha == $sha and .head.repo.full_name == $repository and
+              .user.login == "PedroMglo"
+            ' <<< "$current" >/dev/null
+            gh api "$repo/commits/$sha" --jq '.commit.verification.verified' | grep -Fxq true
+
+            target=$(gh api "$repo/git/matching-refs/heads/$branch" |
+              jq -r --arg ref "refs/heads/$branch" '.[] | select(.ref == $ref) | .object.sha')
+            if [[ -z "$target" ]]; then
+              gh api -X POST "$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$sha" >/dev/null
+            else
+              test "$target" = "$sha"
+            fi
+
+            existing=$(gh api -X GET "$repo/pulls" -f state=open -f base=main \
+              -f head="${GITHUB_REPOSITORY_OWNER}:$branch")
+            if [[ $(jq length <<< "$existing") == 0 ]]; then
+              title=$(jq -r '.title' <<< "$current")
+              body=$(printf 'PR de revisão aberta pela automação a partir dos commits assinados da #%s.\n\nRevisão proposta: %s. A PR anterior mantém o historial de revisão.\n' "$original" "$sha")
+              existing=$(jq -n --arg pr_title "$title" --arg pr_body "$body" --arg head_branch "$branch" \
+                '{title: $pr_title, body: $pr_body, head: $head_branch, base: "main"}' |
+                gh api -X POST "$repo/pulls" --input - | jq '[.]')
+            fi
+            jq -e --arg sha "$sha" '
+              length == 1 and .[0].head.sha == $sha and .[0].user.login == "github-actions[bot]"
+            ' <<< "$existing" >/dev/null
+            jq -r '.[0].html_url' <<< "$existing" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+
+          publish 14 53a0c1512412179ded6d7a62467fcefc7934a385 automation/review-postgres-v1-53a0c15
+          publish 15 8549ef42104ac96ced8bed08d1cfe6b45a922122 automation/review-postgres-evolution-8549ef4
+
   quality:
     runs-on: ubuntu-latest
     timeout-minutes: 15
