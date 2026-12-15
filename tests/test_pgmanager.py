@@ -86,6 +86,120 @@ class Contracts(unittest.TestCase):
             plan({digest(item): item for item in items})
 
 
+class AirflowDiscovery(unittest.TestCase):
+    def setUp(self):
+        self.api = Mock(consumer_reader=None)
+        self.item = fixture(digest)["writer_connect"]
+        self.path = "requests/demo/writer_connect.json"
+        self.pinned = "a" * 40
+        self.tip = "b" * 40
+        self.main = "c" * 40
+        self.origin = "example/consumer"
+        self.airflow = "example/airflow"
+        self.policy = {
+            "version": 1,
+            "repository": "example/postgres",
+            "instance": "cluster_dev",
+            "administrators": ["admin"],
+            "environment": "dev",
+            "projects": {
+                "demo": {
+                    "repository": self.origin,
+                    "branch": "air-dev",
+                    "airflow_deployment": {"repository": self.airflow, "project": "demo-pipelines"},
+                }
+            },
+        }
+        self.manifest = {
+            "contract_version": 1,
+            "project_id": "demo-pipelines",
+            "repository": self.origin,
+            "branch": "air-dev",
+            "environment": "development",
+            "bundle_path": "airflow",
+            "commit_sha": self.pinned,
+            "enabled": True,
+        }
+        self.source = {"repository": self.origin, "commit": self.pinned, "path": self.path}
+        self.replies = {
+            f"repos/{self.origin}": {"visibility": "public"},
+            f"repos/{self.airflow}": {"visibility": "public"},
+            f"repos/{self.origin}/branches/air-dev": {"commit": {"sha": self.tip}},
+            f"repos/{self.airflow}/branches/main": {
+                "protected": True,
+                "commit": {"sha": self.main},
+            },
+            f"repos/{self.airflow}/commits/{self.main}": {
+                "sha": self.main,
+                "commit": {
+                    "verification": {"verified": True, "reason": "valid"},
+                },
+            },
+            f"repos/{self.origin}/compare/{self.pinned}...{self.tip}": {
+                "merge_base_commit": {"sha": self.pinned},
+            },
+            f"repos/{self.origin}/git/trees/{self.pinned}?recursive=1": {
+                "truncated": False,
+                "tree": [{"mode": "100644", "path": self.path}],
+            },
+            f"repos/{self.origin}/contents/{self.path}?ref={self.pinned}": self.blob(self.item),
+        }
+        self.api.get.side_effect = self.lookup
+
+    @staticmethod
+    def blob(value):
+        data = canonical(value)
+        return {
+            "type": "file",
+            "encoding": "base64",
+            "size": len(data),
+            "content": base64.b64encode(data).decode(),
+        }
+
+    def lookup(self, path):
+        if (
+            path
+            == f"repos/{self.airflow}/contents/projects/dev/demo-pipelines.json?ref={self.main}"
+        ):
+            return self.blob(self.manifest)
+        return self.replies[path]
+
+    def test_discovers_only_the_approved_airflow_revision(self):
+        self.assertEqual(
+            github.discover(self.api, self.policy), {digest(self.item): (self.item, self.source)}
+        )
+        self.api.get.assert_any_call(f"repos/{self.origin}/git/trees/{self.pinned}?recursive=1")
+        self.assertNotIn(
+            f"repos/{self.origin}/git/trees/{self.tip}?recursive=1",
+            [call.args[0] for call in self.api.get.call_args_list],
+        )
+
+    def test_disabled_wrong_environment_and_unprotected_manifest(self):
+        self.manifest["enabled"] = False
+        self.assertEqual(github.discover(self.api, self.policy), {})
+        self.manifest.update(enabled=True, environment="production")
+        with self.assertRaisesRegex(Invalid, "ambiente registado"):
+            github.discover(self.api, self.policy)
+        self.replies[f"repos/{self.airflow}/branches/main"]["protected"] = False
+        with self.assertRaisesRegex(Invalid, "protegida e assinada"):
+            github.discover(self.api, self.policy)
+
+    def test_new_approval_follows_active_manifest_and_revocation_remains_available(self):
+        decision = {
+            "version": 1,
+            "action": "approve",
+            "issue": 14,
+            "request_sha256": digest(self.item),
+            "source": self.source,
+            "request": self.item,
+        }
+        github.validate_origin(self.api, decision, self.policy)
+        self.manifest["enabled"] = False
+        with self.assertRaisesRegex(Invalid, "fora do manifesto Airflow"):
+            github.validate_origin(self.api, decision, self.policy)
+        github.validate_origin(self.api, decision | {"action": "revoke"}, self.policy)
+
+
 class Authorization(unittest.TestCase):
     def setUp(self):
         self.policy = {

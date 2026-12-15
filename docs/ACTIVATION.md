@@ -50,6 +50,24 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
    registado efetua o merge após revisão e checks. Para retirar use
    `/revoke <sha256>` no issue original.
 
+### Consumidores Airflow
+
+Para um consumidor Airflow, configure `environment` (`dev` ou `prd`) na política
+PostgreSQL e acrescente `airflow_deployment` ao registo do projeto. Este objeto
+identifica `repository` (o repositório Airflow-Management) e `project` (o ID do
+manifesto Airflow). O `repository` e a `branch` do registo exterior continuam a
+identificar a origem do consumidor, incluindo o diretório `requests/<project>/`.
+Use a identidade PostgreSQL do projeto neste diretório.
+
+**PostgreSQL requests** lê o manifesto da main Airflow protegida e assinada.
+Descobre no SHA selecionado os pedidos declarativos publicados pelo consumidor
+e abre os issues canónicos no PostgreSQL Manager. A agenda existente recupera
+automaticamente novos manifestos. Um manifesto desativado suspende novos pedidos
+e novas aprovações. As revogações continuam disponíveis. As operações de
+manutenção, segurança, adoção e releases SQL têm os seus canais administrativos.
+O workflow de descoberta utiliza acesso de leitura e os PRs de decisão continuam
+a exigir autorização no PostgreSQL Manager.
+
 ## Anfitrião privado
 
 1. Registe um runner Linux dedicado ao repositório com label postgresql-manager.
