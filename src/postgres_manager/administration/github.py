@@ -127,6 +127,13 @@ def consumer_reader(api, policy, repository):
 
 
 def remote_request(api, source):
+    value = request(remote_json(api, source))
+    if source["path"] != path_for(value):
+        raise Invalid("Origem e identidade divergem")
+    return value
+
+
+def remote_json(api, source):
     content = api.get(
         f"repos/{source['repository']}/contents/{source['path']}?ref={source['commit']}"
     )
@@ -136,10 +143,63 @@ def remote_request(api, source):
         or content["size"] > 65536
     ):
         raise Invalid("Origem tem de ser um ficheiro JSON regular e limitado")
-    value = request(load(base64.b64decode(content["content"])))
-    if source["path"] != path_for(value):
-        raise Invalid("Origem e identidade divergem")
-    return value
+    return load(base64.b64decode(content["content"]))
+
+
+def tracking_tip(reader, origin):
+    ref = quote(origin["branch"], safe="")
+    return reader.get(f"repos/{origin['repository']}/branches/{ref}")["commit"]["sha"]
+
+
+def require_ancestor(reader, repo, commit, tip):
+    if commit != tip:
+        comparison = reader.get(f"repos/{repo}/compare/{commit}...{tip}")
+        if comparison["merge_base_commit"]["sha"] != commit:
+            raise Invalid("Commit do pedido fora da branch registada")
+
+
+def selected_airflow_revision(api, policy, reader, origin, tip, snapshots):
+    entry = origin["airflow_deployment"]
+    target = {"dev": "development", "prd": "production"}.get(policy.get("environment"))
+    if target is None:
+        raise Invalid("Integração Airflow exige ambiente PostgreSQL explícito")
+    manager = entry["repository"]
+    airflow = consumer_reader(api, policy, manager)
+    if manager not in snapshots:
+        main = airflow.get(f"repos/{manager}/branches/main")
+        revision = main["commit"]["sha"]
+        if not main["protected"] or not verified_commit(airflow, manager, revision):
+            raise Invalid("O manifesto Airflow exige main protegida e assinada")
+        snapshots[manager] = revision
+    manifest = remote_json(
+        airflow,
+        {
+            "repository": manager,
+            "commit": snapshots[manager],
+            "path": f"projects/{policy['environment']}/{entry['project']}.json",
+        },
+    )
+    expected = {
+        "contract_version": 1,
+        "project_id": entry["project"],
+        "repository": origin["repository"],
+        "branch": origin["branch"],
+        "environment": target,
+        "bundle_path": "airflow",
+    }
+    if (
+        not isinstance(manifest, dict)
+        or manifest.keys() != expected.keys() | {"commit_sha", "enabled"}
+        or any(manifest[key] != value for key, value in expected.items())
+        or type(manifest["enabled"]) is not bool
+        or not isinstance(manifest["commit_sha"], str)
+        or not re.fullmatch(r"[0-9a-f]{40}", manifest["commit_sha"])
+    ):
+        raise Invalid("Manifesto Airflow fora do consumidor ou ambiente registado")
+    if not manifest["enabled"]:
+        return None
+    require_ancestor(reader, origin["repository"], manifest["commit_sha"], tip)
+    return manifest["commit_sha"]
 
 
 def validate_origin(api, value, policy, *, check_branch=True):
@@ -147,26 +207,32 @@ def validate_origin(api, value, policy, *, check_branch=True):
     source = value["source"]
     reader = consumer_reader(api, policy, source["repository"])
     if check_branch:
-        tracking = policy["projects"][value["request"]["project"]]["branch"]
-        branch = reader.get(f"repos/{source['repository']}/branches/{quote(tracking, safe='')}")
-        tip = branch["commit"]["sha"]
-        if tip != source["commit"]:
-            comparison = reader.get(
-                f"repos/{source['repository']}/compare/{source['commit']}...{tip}"
-            )
-            if comparison["merge_base_commit"]["sha"] != source["commit"]:
-                raise Invalid("Commit do pedido fora da branch registada")
+        origin = policy["projects"][value["request"]["project"]]
+        tip = tracking_tip(reader, origin)
+        require_ancestor(reader, source["repository"], source["commit"], tip)
+        if "airflow_deployment" in origin and value["action"] == "approve":
+            pinned = selected_airflow_revision(api, policy, reader, origin, tip, {})
+            if (
+                value["request"]["kind"] in DEDICATED
+                or not pinned
+                or remote_request(reader, source | {"commit": pinned}) != value["request"]
+            ):
+                raise Invalid("Pedido fora do manifesto Airflow selecionado")
     if remote_request(reader, source) != value["request"]:
         raise Invalid("Pedido imutável diverge da decisão")
 
 
 def discover(api, policy):
     found = {}
+    snapshots = {}
     for project, origin in sorted(policy["projects"].items()):
         repo = origin["repository"]
         reader = consumer_reader(api, policy, repo)
-        ref = quote(origin["branch"], safe="")
-        commit = reader.get(f"repos/{repo}/branches/{ref}")["commit"]["sha"]
+        commit = tracking_tip(reader, origin)
+        if "airflow_deployment" in origin:
+            commit = selected_airflow_revision(api, policy, reader, origin, commit, snapshots)
+            if commit is None:
+                continue
         tree = reader.get(f"repos/{repo}/git/trees/{commit}?recursive=1")
         if tree["truncated"]:
             raise GitHubError("Árvore Git truncada")
@@ -179,6 +245,8 @@ def discover(api, policy):
                 raise Invalid("Pedido tem de ser um ficheiro regular no diretório canónico")
             source = {"repository": repo, "commit": commit, "path": path}
             value = remote_request(reader, source)
+            if "airflow_deployment" in origin and value["kind"] in DEDICATED:
+                raise Invalid("Operação administrativa não pode vir de um deploy Airflow")
             found[digest(value)] = (value, source)
     return found
 

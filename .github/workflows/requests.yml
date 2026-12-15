@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   requests:
-    if: github.ref == 'refs/heads/main' && !github.event.issue.pull_request
+    if: github.ref == 'refs/heads/main' && github.ref_protected && !github.event.issue.pull_request
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -29,9 +29,20 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
+      - name: Create a scoped decision proposal token
+        id: decision-app
+        if: vars.POSTGRES_DECISION_APP_ID != ''
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.POSTGRES_DECISION_APP_ID }}
+          private-key: ${{ secrets.POSTGRES_DECISION_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
       - run: python -m scripts.pgmanager requests --issue "${ISSUE_NUMBER:-0}"
         env:
           GH_TOKEN: ${{ github.token }}
           CONSUMER_READ_TOKEN: ${{ secrets.POSTGRES_CONSUMER_READ_TOKEN }}
-          DECISION_TOKEN: ${{ secrets.POSTGRES_DECISION_TOKEN }}
+          DECISION_TOKEN: ${{ steps.decision-app.outputs.token || secrets.POSTGRES_DECISION_TOKEN }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
