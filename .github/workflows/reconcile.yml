@@ -28,5 +28,6 @@ jobs:
       - run: '"$PGMANAGER_PYTHON" -m scripts.pgmanager deploy'
         env:
           GH_TOKEN: ${{ github.token }}
+          CONSUMER_READ_TOKEN: ${{ secrets.POSTGRES_CONSUMER_READ_TOKEN }}
           PGMANAGER_ENABLED: ${{ vars.POSTGRES_MANAGER_ENABLED }}
           PGMANAGER_ADOPTION_ENABLED: ${{ vars.POSTGRES_ADOPTION_ENABLED }}

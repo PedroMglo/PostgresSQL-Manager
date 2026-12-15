@@ -27,10 +27,11 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, token):
+    def __init__(self, token, *, consumer_token=None):
         if not token:
             raise GitHubError("Credencial GitHub em falta")
         self.token = token
+        self.consumer_reader = GitHub(consumer_token) if consumer_token else None
 
     def send(self, method, path, body=None, *, api_version="2022-11-28"):
         if not re.fullmatch(r"[a-zA-Z0-9_?=./%&+,-]+", path) or ".." in path.split("/"):
@@ -111,6 +112,20 @@ def main_protection(api, repo, snapshot):
         raise GitHubError("A revisão em execução exige assinatura verificada")
 
 
+def consumer_reader(api, policy, repository):
+    authority = policy["repository"]
+    if repository == authority:
+        return api
+    reader = api.consumer_reader or api
+    source_visibility = reader.get(f"repos/{repository}").get("visibility")
+    if (
+        source_visibility != "public"
+        and api.get(f"repos/{authority}").get("visibility") != "private"
+    ):
+        raise Invalid("Pedidos de consumidores privados requerem autoridade GitHub privada")
+    return reader
+
+
 def remote_request(api, source):
     content = api.get(
         f"repos/{source['repository']}/contents/{source['path']}?ref={source['commit']}"
@@ -130,15 +145,18 @@ def remote_request(api, source):
 def validate_origin(api, value, policy, *, check_branch=True):
     validate_decision(value, policy)
     source = value["source"]
+    reader = consumer_reader(api, policy, source["repository"])
     if check_branch:
         tracking = policy["projects"][value["request"]["project"]]["branch"]
-        branch = api.get(f"repos/{source['repository']}/branches/{quote(tracking, safe='')}")
+        branch = reader.get(f"repos/{source['repository']}/branches/{quote(tracking, safe='')}")
         tip = branch["commit"]["sha"]
         if tip != source["commit"]:
-            comparison = api.get(f"repos/{source['repository']}/compare/{source['commit']}...{tip}")
+            comparison = reader.get(
+                f"repos/{source['repository']}/compare/{source['commit']}...{tip}"
+            )
             if comparison["merge_base_commit"]["sha"] != source["commit"]:
                 raise Invalid("Commit do pedido fora da branch registada")
-    if remote_request(api, source) != value["request"]:
+    if remote_request(reader, source) != value["request"]:
         raise Invalid("Pedido imutável diverge da decisão")
 
 
@@ -146,9 +164,10 @@ def discover(api, policy):
     found = {}
     for project, origin in sorted(policy["projects"].items()):
         repo = origin["repository"]
+        reader = consumer_reader(api, policy, repo)
         ref = quote(origin["branch"], safe="")
-        commit = api.get(f"repos/{repo}/branches/{ref}")["commit"]["sha"]
-        tree = api.get(f"repos/{repo}/git/trees/{commit}?recursive=1")
+        commit = reader.get(f"repos/{repo}/branches/{ref}")["commit"]["sha"]
+        tree = reader.get(f"repos/{repo}/git/trees/{commit}?recursive=1")
         if tree["truncated"]:
             raise GitHubError("Árvore Git truncada")
         prefix = f"requests/{project}/"
@@ -159,7 +178,7 @@ def discover(api, policy):
             if entry["mode"] != "100644" or "/" in path.removeprefix(prefix):
                 raise Invalid("Pedido tem de ser um ficheiro regular no diretório canónico")
             source = {"repository": repo, "commit": commit, "path": path}
-            value = remote_request(api, source)
+            value = remote_request(reader, source)
             found[digest(value)] = (value, source)
     return found
 

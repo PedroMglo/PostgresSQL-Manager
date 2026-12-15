@@ -34,6 +34,7 @@ jobs:
         run: python -m scripts.pgmanager verify-pr "$PR_NUMBER" --head "$PR_HEAD"
         env:
           GH_TOKEN: ${{ github.token }}
+          CONSUMER_READ_TOKEN: ${{ secrets.POSTGRES_CONSUMER_READ_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
       - name: Publish approval result for the immutable PR head

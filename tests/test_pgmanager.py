@@ -3,9 +3,9 @@ import copy
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from manager_fixture import fixture
 from scripts.pgmanager.contracts import (
@@ -26,6 +26,7 @@ from scripts.pgmanager.git_state import (
     verify_decision_graph,
 )
 from scripts.pgmanager.receipts import payload, sign, verify
+from scripts.pgmanager.reconcile import reconcile
 
 from scripts.pgmanager import github
 
@@ -129,6 +130,44 @@ class Authorization(unittest.TestCase):
             verify_decision_graph({decision_path(self.grant): self.grant})
         with self.assertRaises(Invalid):
             verify_decision_graph({"revoke": self.grant | {"action": "revoke"}})
+
+    def test_private_consumer_readback_and_publication_boundary(self):
+        commit = self.source["commit"]
+        path = self.source["path"]
+        root = "repos/example/demo"
+        encoded = canonical(self.value)
+        source_responses = {
+            root: {"visibility": "private"},
+            f"{root}/branches/main": {"commit": {"sha": commit}},
+            f"{root}/git/trees/{commit}?recursive=1": {
+                "truncated": False,
+                "tree": [{"mode": "100644", "path": path}],
+            },
+            f"{root}/contents/{path}?ref={commit}": {
+                "type": "file",
+                "size": len(encoded),
+                "encoding": "base64",
+                "content": base64.b64encode(encoded).decode(),
+            },
+        }
+        api = Mock()
+        api.get.side_effect = {"repos/example/manager": {"visibility": "private"}}.__getitem__
+        api.consumer_reader.get.side_effect = source_responses.__getitem__
+        self.assertEqual(github.discover(api, self.policy), {self.sha: (self.value, self.source)})
+        github.validate_origin(api, self.grant, self.policy)
+        github.validate_origin(api, self.grant, self.policy, check_branch=False)
+        api.send.assert_not_called()
+        api.consumer_reader.send.assert_not_called()
+
+        api.get.side_effect = {"repos/example/manager": {"visibility": "public"}}.__getitem__
+        api.consumer_reader.reset_mock()
+        with self.assertRaises(Invalid):
+            github.discover(api, self.policy)
+        with self.assertRaises(Invalid):
+            github.validate_origin(api, self.grant, self.policy)
+        self.assertEqual(
+            [call.args for call in api.consumer_reader.get.call_args_list], [(root,), (root,)]
+        )
 
     def test_ticket_and_protected_main(self):
         github.assert_ticket(self.issue, self.grant)
@@ -467,6 +506,64 @@ class Authorization(unittest.TestCase):
                     snapshot,
                     now=now,
                 )
+
+    def test_connect_receipt_expires_with_a_transitive_dependency(self):
+        now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        deadline = now + timedelta(minutes=10)
+        expiry = deadline.isoformat().replace("+00:00", "Z")
+        items = fixture(digest)
+        member = items["reader_member"] | {"expires_at": expiry}
+        prerequisite = items["reader_connect"] | {
+            "depends_on": [*items["reader_connect"]["depends_on"], digest(member)]
+        }
+        connection = self.value | {"depends_on": [*self.value["depends_on"], digest(prerequisite)]}
+        sha = digest(connection)
+        snapshot = "b" * 40
+        approvals = {
+            digest(item): {"request": item, "merge_commit": snapshot, "pr": 20, "issue": 14}
+            for item in (
+                items["data"],
+                items["writer"],
+                items["reader"],
+                items["readers"],
+                member,
+                prerequisite,
+                connection,
+            )
+        }
+        postgres = Mock()
+        postgres.apply.return_value = (False, None)
+        states = reconcile(postgres, approvals, {}, lambda: None, now=now)
+        self.assertEqual(states[sha]["status"], "VERIFIED")
+        self.assertNotIn("expires_at", states[digest(items["writer"])])
+        policy = {"instance": "fixture"}
+        proof = payload(sha, approvals[sha], states[sha], policy, snapshot, "1", now)
+        self.assertEqual(proof["expires_at"], expiry)
+        with self.assertRaises(Invalid):
+            payload(sha, approvals[sha], states[sha], policy, snapshot, "1", deadline)
+
+        with tempfile.TemporaryDirectory() as area:
+            key, pub = Path(area) / "key", Path(area) / "pub"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", pub], check=True)
+            envelope = sign(key, proof)
+            binding = {
+                "version": 1,
+                "project": "demo",
+                "instance": "fixture",
+                "request_sha256": sha,
+                "receipt_sha256": digest(envelope),
+                "resource": {
+                    "database": "demo__data",
+                    "role": "demo__writer",
+                    "credential_ref": "opaque",
+                },
+            }
+            self.assertEqual(
+                verify(envelope, pub, binding, snapshot, now=deadline - timedelta(seconds=1)), proof
+            )
+            with self.assertRaises(Invalid):
+                verify(envelope, pub, binding, snapshot, now=deadline)
 
 
 if __name__ == "__main__":

@@ -39,7 +39,11 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
    URLs, cartões, campos e vistas de policies/projects.json. Se o agrupamento
    de uma vista existente divergir, ajuste Group by e execute novamente.
 5. Registe um consumidor por PR em policies/authority.json, num repositório
-   Git legível pela credencial de descoberta. Publique o pedido em
+   Git legível pela credencial de descoberta. Para consumidores privados, use
+   um repositório de autoridade privado e configure `POSTGRES_CONSUMER_READ_TOKEN`
+   com Contents read nos repositórios de origem autorizados. Os workflows usam
+   essa credencial para ler os contratos e a credencial do repositório de
+   autoridade para gerir issues e validar PRs. Publique o pedido em
    `requests/<project>/<id>.json` e execute **PostgreSQL requests**. Confirme
    issue, parent e bloqueios nativos. Submeta os contratos de pré-requisito
    primeiro. Comente `/approve <sha256>` e reveja o PR gerado. O administrador

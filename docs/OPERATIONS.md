@@ -69,7 +69,8 @@ escrita dlt/dbt e de leitura. As aplicações dlt e dbt não são dependências 
    Para prontidão do Airflow, confirme a revisão por canal confiável, use o
    ambiente da Connection e execute também o teste nativo do provider no
    worker desse ambiente. O recibo tem validade máxima de duas horas e
-   comprova CONNECT. O teste do worker verifica a conectividade do consumidor.
+   expira antes se o pedido ou alguma dependência direta ou transitiva expirar.
+   O recibo comprova CONNECT. O teste do worker verifica a conectividade do consumidor.
 
 5. Coordene pausa, drain e retoma no Airflow. O PostgreSQL Manager só assume a
    mutação física após equivalência e autorização. Faça backup e ensaio de

@@ -33,8 +33,8 @@ identidades e privilégios separados por ambiente e âmbito.
 | Implementação e adapters | `src/postgres_manager/` |
 | Ensaios, documentação e CI | `tests/`, `docs/`, `.github/` |
 
-O código público contém formatos e fixtures sintéticas. O catálogo declarativo
-real pertence a um repositório privado, sujeito a revisão protegida. Chaves CA,
+O código inclui formatos e fixtures sintéticas. O catálogo declarativo e as
+decisões reais pertencem ao repositório privado de autoridade, com revisão protegida. Chaves CA,
 certificados, credenciais, configurações de ligação, inventários, recibos
 detalhados, backups e logs ficam em armazenamento privado do operador. As
 ligações entre camadas usam identificadores e hashes.

@@ -127,6 +127,9 @@ def payload(sha, grant, state, policy, revision, run, now, *, system_identifier=
         }
     if "adoption_commit" in grant:
         value["adoption_commit"] = grant["adoption_commit"]
-    if "expires_at" in item:
-        value["expires_at"] = item["expires_at"]
+    deadline = state.get("expires_at", item.get("expires_at"))
+    if deadline is not None:
+        if datetime.fromisoformat(deadline) <= now:
+            raise Invalid("A autorização expirou antes da emissão do recibo")
+        value["expires_at"] = deadline
     return value

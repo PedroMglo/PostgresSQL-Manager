@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import psycopg
 
-from .contracts import DEDICATED, Invalid, canonical, load, read
+from .contracts import DEDICATED, Invalid, canonical, expires, load, read
 from .git_state import (
     authority,
     authority_root,
@@ -41,7 +41,7 @@ from .reconcile import reconcile
 
 
 def api_client():
-    return GitHub(os.environ.get("GH_TOKEN"))
+    return GitHub(os.environ.get("GH_TOKEN"), consumer_token=os.environ.get("CONSUMER_READ_TOKEN"))
 
 
 def check_pull(api, policy, number, expected_head):
@@ -260,9 +260,7 @@ def deploy(api, policy, snapshot):
             proof = None
             if state["status"] == "VERIFIED":
                 now = datetime.now(timezone.utc)
-                from .contracts import expires
-
-                if expires(grant["request"], now):
+                if expires(state, now):
                     state = {"status": "BLOCKED", "pre": "EXPIRY", "post": "SKIPPED"}
                     states[sha] = state
                 else:

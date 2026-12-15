@@ -34,6 +34,7 @@ jobs:
       - run: '"$PGMANAGER_PYTHON" "$PGMANAGER_CODE_ROOT/postgresctl" admin "$OPERATION" "$REQUEST_SHA256"'
         env:
           GH_TOKEN: ${{ github.token }}
+          CONSUMER_READ_TOKEN: ${{ secrets.POSTGRES_CONSUMER_READ_TOKEN }}
           PGMANAGER_ENABLED: ${{ vars.POSTGRES_MANAGER_ENABLED }}
           PGMANAGER_AUTHORITY_ROOT: ${{ github.workspace }}
           REQUEST_SHA256: ${{ inputs.request_sha256 }}
