@@ -14,8 +14,14 @@ def reconcile(postgres, approvals, withdrawals, guard, *, now=None, allow_adopti
     ordered = plan(items)
     retired = {}
     states = {}
+    deadlines = {}
     for sha in ordered:
         item = items[sha]
+        deadlines[sha] = min(
+            filter(None, [item.get("expires_at"), *(deadlines[dep] for dep in item["depends_on"])]),
+            key=datetime.fromisoformat,
+            default=None,
+        )
         if sha in withdrawals:
             retired[sha] = "REVOKED"
         elif expires(item, now):
@@ -50,6 +56,8 @@ def reconcile(postgres, approvals, withdrawals, guard, *, now=None, allow_adopti
                 "changed": changed,
                 "oid": oid,
             }
+            if deadlines[sha] is not None:
+                states[sha]["expires_at"] = deadlines[sha]
         except Drift:
             states[sha] = {"status": "DRIFT", "pre": "CHECKED", "post": "MISMATCH"}
         except Blocked:

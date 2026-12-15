@@ -2,9 +2,9 @@ import copy
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from manager_fixture import fixture
 
@@ -27,6 +27,7 @@ from scripts.pgmanager.git_state import (
     verify_decision_graph,
 )
 from scripts.pgmanager.receipts import payload, sign, verify
+from scripts.pgmanager.reconcile import reconcile
 
 
 class Contracts(unittest.TestCase):
@@ -351,6 +352,64 @@ class Authorization(unittest.TestCase):
                 verify(envelope, pub, binding, snapshot, now=now.replace(hour=3))
             with self.assertRaises(Invalid):
                 verify(envelope, pub, binding | {"instance": "other"}, snapshot, now=now)
+
+    def test_connect_receipt_expires_with_a_transitive_dependency(self):
+        now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        deadline = now + timedelta(minutes=10)
+        expiry = deadline.isoformat().replace("+00:00", "Z")
+        items = fixture(digest)
+        member = items["reader_member"] | {"expires_at": expiry}
+        prerequisite = items["reader_connect"] | {
+            "depends_on": [*items["reader_connect"]["depends_on"], digest(member)]
+        }
+        connection = self.value | {"depends_on": [*self.value["depends_on"], digest(prerequisite)]}
+        sha = digest(connection)
+        snapshot = "b" * 40
+        approvals = {
+            digest(item): {"request": item, "merge_commit": snapshot, "pr": 20, "issue": 14}
+            for item in (
+                items["data"],
+                items["writer"],
+                items["reader"],
+                items["readers"],
+                member,
+                prerequisite,
+                connection,
+            )
+        }
+        postgres = Mock()
+        postgres.apply.return_value = (False, None)
+        states = reconcile(postgres, approvals, {}, lambda: None, now=now)
+        self.assertEqual(states[sha]["status"], "VERIFIED")
+        self.assertNotIn("expires_at", states[digest(items["writer"])])
+        policy = {"instance": "fixture"}
+        proof = payload(sha, approvals[sha], states[sha], policy, snapshot, "1", now)
+        self.assertEqual(proof["expires_at"], expiry)
+        with self.assertRaises(Invalid):
+            payload(sha, approvals[sha], states[sha], policy, snapshot, "1", deadline)
+
+        with tempfile.TemporaryDirectory() as area:
+            key, pub = Path(area) / "key", Path(area) / "pub"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", pub], check=True)
+            envelope = sign(key, proof)
+            binding = {
+                "version": 1,
+                "project": "demo",
+                "instance": "fixture",
+                "request_sha256": sha,
+                "receipt_sha256": digest(envelope),
+                "resource": {
+                    "database": "demo__data",
+                    "role": "demo__writer",
+                    "credential_ref": "opaque",
+                },
+            }
+            self.assertEqual(
+                verify(envelope, pub, binding, snapshot, now=deadline - timedelta(seconds=1)), proof
+            )
+            with self.assertRaises(Invalid):
+                verify(envelope, pub, binding, snapshot, now=deadline)
 
 
 if __name__ == "__main__":

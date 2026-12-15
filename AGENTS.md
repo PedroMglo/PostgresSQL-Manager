@@ -11,3 +11,7 @@ ignorado pelo Git. As integrações globais do Fedora pertencem a sysworkspace.
 
 Manter hooks e assinatura ativos. Validar com `make test lint` e
 `docker compose config --quiet`. Usar Gitleaks no diff preparado e no histórico.
+
+Antes de entregar uma PR para análise final, confirmar no GitHub que todas as
+conversas de revisão estão resolvidas. Responder a cada ponto com a revisão
+que o corrige ou com a evidência conferida para o HEAD atual.
