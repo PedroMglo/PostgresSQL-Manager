@@ -40,10 +40,7 @@ jobs:
           existing=$(gh api -X GET "$repo/pulls" -f state=open -f base=main             -f head="${GITHUB_REPOSITORY_OWNER}:$branch")
           if [[ $(jq length <<< "$existing") == 0 ]]; then
             title=$(jq -r '.title' <<< "$original")
-            body=$(printf 'Proposta publicada pelo bot para revisão humana independente.
-
-Origem e histórico em #21. Commit assinado: %s.
-' "$sha")
+            body="Proposta publicada pelo bot para revisão humana. Origem e histórico em #21. Commit assinado: $sha."
             existing=$(jq -n --arg title "$title" --arg body "$body" --arg head "$branch"               '{title: $title, body: $body, head: $head, base: "main", maintainer_can_modify: false}' |
               gh api -X POST "$repo/pulls" --input - | jq '[.]')
           fi
