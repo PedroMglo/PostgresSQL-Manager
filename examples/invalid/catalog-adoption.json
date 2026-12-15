@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "kind": "catalog-adoption",
+  "operation": "adopt",
+  "project": "example",
+  "id": "fixture_catalog",
+  "depends_on": [],
+  "spec": {
+    "instance": "test-dev",
+    "environment": "prd-invalid",
+    "catalog_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "observed_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "resources": [
+      {
+        "kind": "database",
+        "id": "dev-app"
+      }
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+[ca]
+default_ca = manager_ca
+
+[manager_ca]
+database = index.txt
+serial = serial
+crlnumber = crlnumber
+new_certs_dir = issued
+certificate = ca.crt
+private_key = ca.key
+default_days = 30
+default_crl_days = 7
+default_md = sha256
+policy = client_subject
+copy_extensions = none
+unique_subject = no
+x509_extensions = client_cert
+
+[client_subject]
+commonName = supplied
+
+[client_cert]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = clientAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer

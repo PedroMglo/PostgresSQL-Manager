@@ -1,3 +1,4 @@
+import base64
 import copy
 import subprocess
 import tempfile
@@ -7,8 +8,6 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from manager_fixture import fixture
-
-from scripts.pgmanager import github
 from scripts.pgmanager.contracts import (
     KINDS,
     ROOT,
@@ -29,12 +28,14 @@ from scripts.pgmanager.git_state import (
 from scripts.pgmanager.receipts import payload, sign, verify
 from scripts.pgmanager.reconcile import reconcile
 
+from scripts.pgmanager import github
+
 
 class Contracts(unittest.TestCase):
     def setUp(self):
         self.items = fixture(digest)
 
-    def test_examples_all_ten_types_and_plan(self):
+    def test_examples_all_contract_types_and_plan(self):
         for kind in KINDS:
             with self.subTest(kind=kind):
                 self.assertEqual(
@@ -130,15 +131,62 @@ class Authorization(unittest.TestCase):
         with self.assertRaises(Invalid):
             verify_decision_graph({"revoke": self.grant | {"action": "revoke"}})
 
+    def test_private_consumer_readback_and_publication_boundary(self):
+        commit = self.source["commit"]
+        path = self.source["path"]
+        root = "repos/example/demo"
+        encoded = canonical(self.value)
+        source_responses = {
+            root: {"visibility": "private"},
+            f"{root}/branches/main": {"commit": {"sha": commit}},
+            f"{root}/git/trees/{commit}?recursive=1": {
+                "truncated": False,
+                "tree": [{"mode": "100644", "path": path}],
+            },
+            f"{root}/contents/{path}?ref={commit}": {
+                "type": "file",
+                "size": len(encoded),
+                "encoding": "base64",
+                "content": base64.b64encode(encoded).decode(),
+            },
+        }
+        api = Mock()
+        api.get.side_effect = {"repos/example/manager": {"visibility": "private"}}.__getitem__
+        api.consumer_reader.get.side_effect = source_responses.__getitem__
+        self.assertEqual(github.discover(api, self.policy), {self.sha: (self.value, self.source)})
+        github.validate_origin(api, self.grant, self.policy)
+        github.validate_origin(api, self.grant, self.policy, check_branch=False)
+        api.send.assert_not_called()
+        api.consumer_reader.send.assert_not_called()
+
+        api.get.side_effect = {"repos/example/manager": {"visibility": "public"}}.__getitem__
+        api.consumer_reader.reset_mock()
+        with self.assertRaises(Invalid):
+            github.discover(api, self.policy)
+        with self.assertRaises(Invalid):
+            github.validate_origin(api, self.grant, self.policy)
+        self.assertEqual(
+            [call.args for call in api.consumer_reader.get.call_args_list], [(root,), (root,)]
+        )
+
     def test_ticket_and_protected_main(self):
         github.assert_ticket(self.issue, self.grant)
         with self.assertRaises(Invalid):
             github.assert_ticket(self.issue | {"user": {"login": "admin"}}, self.grant)
 
         class API:
+            def __init__(self, *, signed_rule=True, verified=True):
+                self.signed_rule = signed_rule
+                self.verified = verified
+
             def get(self, path):
                 if path.endswith("/branches/main") and "/rules/" not in path:
                     return {"protected": True, "commit": {"sha": "a" * 40}}
+                if "/commits/" in path:
+                    return {
+                        "sha": path.rsplit("/", 1)[-1],
+                        "commit": {"verification": {"verified": self.verified, "reason": "valid"}},
+                    }
                 return [
                     {
                         "type": "pull_request",
@@ -160,11 +208,15 @@ class Authorization(unittest.TestCase):
                     },
                     {"type": "deletion"},
                     {"type": "non_fast_forward"},
+                    *([{"type": "required_signatures"}] if self.signed_rule else []),
                 ]
 
         github.main_protection(API(), "example/manager", "a" * 40)
         with self.assertRaises(github.GitHubError):
             github.main_protection(API(), "example/manager", "b" * 40)
+        for api in (API(signed_rule=False), API(verified=False)):
+            with self.assertRaises(github.GitHubError):
+                github.main_protection(api, "example/manager", "a" * 40)
 
     def test_provenance_matches_merge_commit_and_actual_admin(self):
         value = self.grant
@@ -174,9 +226,10 @@ class Authorization(unittest.TestCase):
         outputs = [canonical(value), commit.encode(), base.encode(), f"A\t{path}\n".encode()]
 
         class API:
-            def __init__(self, permission, actual_sha):
+            def __init__(self, permission, actual_sha, unsigned=None):
                 self.role = permission
                 self.actual_sha = actual_sha
+                self.unsigned = unsigned
 
             def pages(self, path):
                 if path.endswith("/statuses"):
@@ -202,6 +255,14 @@ class Authorization(unittest.TestCase):
                 return [{"number": 15}]
 
             def get(self, path):
+                if "/commits/" in path:
+                    sha = path.rsplit("/", 1)[-1]
+                    return {
+                        "sha": sha,
+                        "commit": {
+                            "verification": {"verified": sha != self.unsigned, "reason": "valid"}
+                        },
+                    }
                 if "/actions/runs/" in path:
                     return {
                         "event": "pull_request_target",
@@ -233,6 +294,55 @@ class Authorization(unittest.TestCase):
                 self.assertRaises(Invalid),
             ):
                 prove_merge(API(permission, actual), path, value, self.policy, commit)
+        for unsigned in (commit, "d" * 40):
+            with (
+                patch("scripts.pgmanager.git_state.git", side_effect=outputs),
+                self.assertRaises(Invalid),
+            ):
+                prove_merge(
+                    API("admin", commit, unsigned=unsigned), path, value, self.policy, commit
+                )
+
+    def test_automation_publishes_only_a_verified_decision_commit(self):
+        snapshot = "b" * 40
+        branch = f"automation/pg-approve-{self.sha}"
+        path = decision_path(self.grant)
+        writes = []
+        calls = []
+
+        class API:
+            def pages(self, endpoint):
+                return []
+
+            def send(self, method, endpoint, body):
+                writes.append((method, endpoint, body))
+
+            def graphql(self, query, **variables):
+                calls.append(variables["input"])
+                return {
+                    "createCommitOnBranch": {
+                        "commit": {
+                            "oid": "c" * 40,
+                            "signature": self.signature,
+                        }
+                    }
+                }
+
+        api = API()
+        api.signature = None
+        with self.assertRaises(github.GitHubError):
+            github.create_decision_pr(api, api, self.policy, self.grant, snapshot)
+        self.assertEqual([endpoint.rsplit("/", 1)[-1] for _, endpoint, _ in writes], ["refs"])
+
+        writes.clear()
+        api.signature = {"isValid": True, "state": "VALID"}
+        github.create_decision_pr(api, api, self.policy, self.grant, snapshot)
+        self.assertEqual(writes[-1][1], "repos/example/manager/pulls")
+        self.assertEqual(writes[-1][2]["head"], branch)
+        self.assertEqual(calls[-1]["expectedHeadOid"], snapshot)
+        addition = calls[-1]["fileChanges"]["additions"][0]
+        self.assertEqual(addition["path"], path)
+        self.assertEqual(load(base64.b64decode(addition["contents"])), self.grant)
 
     def test_comment_must_be_unedited_and_scope_exact(self):
         comment = {
@@ -352,6 +462,50 @@ class Authorization(unittest.TestCase):
                 verify(envelope, pub, binding, snapshot, now=now.replace(hour=3))
             with self.assertRaises(Invalid):
                 verify(envelope, pub, binding | {"instance": "other"}, snapshot, now=now)
+            with self.assertRaises(Invalid):
+                verify(envelope, pub, binding, snapshot, environment="dev", now=now)
+
+            scoped = payload(
+                self.sha,
+                self.grant | {"merge_commit": snapshot, "pr": 20},
+                {"pre": "PASS", "post": "PASS"},
+                policy | {"environment": "dev"},
+                snapshot,
+                "1",
+                now,
+                system_identifier="1234",
+            )
+            scoped_envelope = sign(key, scoped)
+            expected = binding | {
+                "receipt_sha256": digest(scoped_envelope),
+                "scope": {"environment": "dev", "system_identifier_sha256": digest("1234")},
+            }
+            self.assertEqual(
+                verify(scoped_envelope, pub, expected, snapshot, environment="dev", now=now),
+                scoped,
+            )
+            with self.assertRaises(Invalid):
+                verify(scoped_envelope, pub, expected, snapshot, environment="prd", now=now)
+            for different_scope in (
+                {"environment": "prd", "system_identifier_sha256": digest("1234")},
+                {"environment": "dev", "system_identifier_sha256": digest("9876")},
+            ):
+                with self.assertRaises(Invalid):
+                    verify(
+                        scoped_envelope,
+                        pub,
+                        expected | {"scope": different_scope},
+                        snapshot,
+                        now=now,
+                    )
+            with self.assertRaises(Invalid):
+                verify(
+                    scoped_envelope,
+                    pub,
+                    binding | {"receipt_sha256": digest(scoped_envelope)},
+                    snapshot,
+                    now=now,
+                )
 
     def test_connect_receipt_expires_with_a_transitive_dependency(self):
         now = datetime(2030, 1, 1, tzinfo=timezone.utc)

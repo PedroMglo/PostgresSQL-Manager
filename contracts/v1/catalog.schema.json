@@ -1,0 +1,392 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.postgresql-manager.dev/v1/catalog.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "instances",
+    "projects",
+    "roles",
+    "databases",
+    "schemas",
+    "extensions",
+    "memberships",
+    "grants",
+    "bindings"
+  ],
+  "properties": {
+    "contract": {
+      "const": "postgres-manager.catalog.v1"
+    },
+    "instances": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "environment",
+          "system_identifier",
+          "major"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "environment": {
+            "$ref": "control-plane-common.schema.json#/$defs/environment"
+          },
+          "system_identifier": {
+            "$ref": "control-plane-common.schema.json#/$defs/oid"
+          },
+          "major": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 99
+          }
+        }
+      }
+    },
+    "projects": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "environment",
+          "repository"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "environment": {
+            "$ref": "control-plane-common.schema.json#/$defs/environment"
+          },
+          "repository": {
+            "$ref": "control-plane-common.schema.json#/$defs/repository"
+          }
+        }
+      }
+    },
+    "roles": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "name",
+          "login",
+          "classification"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "name": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "login": {
+            "type": "boolean"
+          },
+          "classification": {
+            "enum": [
+              "manager",
+              "external"
+            ]
+          }
+        }
+      }
+    },
+    "databases": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "name",
+          "owner",
+          "classification"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "name": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "owner": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "classification": {
+            "enum": [
+              "manager",
+              "external"
+            ]
+          }
+        }
+      }
+    },
+    "schemas": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "database",
+          "name",
+          "owner",
+          "object_manager",
+          "classification"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "database": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "name": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "owner": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "object_manager": {
+            "enum": [
+              "manager",
+              "sqitch",
+              "dbt",
+              "dlt",
+              "external"
+            ]
+          },
+          "classification": {
+            "enum": [
+              "manager",
+              "external"
+            ]
+          }
+        }
+      }
+    },
+    "extensions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "database",
+          "name",
+          "schema",
+          "version",
+          "classification"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "database": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "name": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "schema": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,62}$"
+          },
+          "classification": {
+            "enum": [
+              "manager",
+              "external"
+            ]
+          }
+        }
+      }
+    },
+    "memberships": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "role",
+          "member",
+          "classification"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "role": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "member": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "classification": {
+            "enum": [
+              "manager",
+              "external"
+            ]
+          }
+        }
+      }
+    },
+    "grants": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "database",
+          "role",
+          "privilege",
+          "classification"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "database": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "schema": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "role": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "privilege": {
+            "enum": [
+              "CONNECT",
+              "TEMPORARY",
+              "USAGE",
+              "CREATE"
+            ]
+          },
+          "classification": {
+            "enum": [
+              "manager",
+              "external"
+            ]
+          }
+        }
+      }
+    },
+    "bindings": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "database",
+          "schema",
+          "role",
+          "manager"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "database": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "schema": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "role": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "manager": {
+            "enum": [
+              "manager",
+              "sqitch",
+              "dbt",
+              "dlt",
+              "external"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

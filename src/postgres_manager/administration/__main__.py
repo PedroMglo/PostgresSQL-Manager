@@ -11,13 +11,15 @@ from datetime import datetime, timezone
 
 import psycopg
 
-from .contracts import ROOT, Invalid, canonical, expires, load, read
+from .contracts import DEDICATED, Invalid, canonical, expires, load, read
 from .git_state import (
     authority,
+    authority_root,
     immutable_changes,
     load_tree,
     prove_merge,
     revision,
+    verified_commit,
     verify_decision_graph,
 )
 from .github import (
@@ -32,14 +34,14 @@ from .github import (
     report,
     validate_origin,
 )
-from .postgres import Blocked, Drift, Postgres
+from .postgres import Blocked, Postgres
 from .projects import sync_projects
 from .receipts import payload, sign, verify
 from .reconcile import reconcile
 
 
 def api_client():
-    return GitHub(os.environ.get("GH_TOKEN"))
+    return GitHub(os.environ.get("GH_TOKEN"), consumer_token=os.environ.get("CONSUMER_READ_TOKEN"))
 
 
 def check_pull(api, policy, number, expected_head):
@@ -58,6 +60,8 @@ def check_pull(api, policy, number, expected_head):
     ]
     if not decisions:
         return
+    if not verified_commit(api, repo, expected_head):
+        raise Invalid("A revisão da decisão exige assinatura verificada")
     if len(paths) != len(decisions) or len(decisions) > 40:
         raise Invalid("PR de decisão deve conter somente adições ao registo")
     main_protection(api, repo, revision())
@@ -132,7 +136,8 @@ def verify_authority_snapshot(api, policy, snapshot):
     repo = policy["repository"]
     main_protection(api, repo, snapshot)
     worktree = subprocess.check_output(
-        ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"], timeout=10
+        ["git", "-C", str(authority_root()), "status", "--porcelain", "--untracked-files=no"],
+        timeout=10,
     )
     if worktree:
         raise Invalid("Requer checkout imutável sem alterações locais")
@@ -140,7 +145,7 @@ def verify_authority_snapshot(api, policy, snapshot):
         [
             "git",
             "-C",
-            str(ROOT),
+            str(authority_root()),
             "log",
             "--first-parent",
             "--diff-merges=first-parent",
@@ -192,6 +197,9 @@ def deploy(api, policy, snapshot):
     ):
         raise Blocked("Execução operacional requer opt-in e snapshot de main")
     approvals, withdrawals, rejections = verify_authority_snapshot(api, policy, snapshot)
+    approvals = {
+        sha: grant for sha, grant in approvals.items() if grant["request"]["kind"] not in DEDICATED
+    }
     run = os.environ["GITHUB_RUN_ID"]
     key = os.environ["PGMANAGER_RECEIPT_KEY_FILE"]
     repo = policy["repository"]
@@ -220,8 +228,22 @@ def deploy(api, policy, snapshot):
             or (not target["host"].startswith("/") and target.get("sslmode") != "verify-full")
         ):
             raise Blocked("A ligação operacional exige socket Unix explícito ou TLS verify-full")
+        expected_system = os.environ["PGMANAGER_SYSTEM_IDENTIFIER"]
+        if "environment" in policy:
+            from postgres_manager.catalog import Catalog
+            from postgres_manager.operations.authority import private_input
+
+            catalog = Catalog(
+                read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024)
+            )
+            instance = catalog.get("instances", policy["instance"])
+            if (
+                instance["environment"] != policy["environment"]
+                or instance["system_identifier"] != expected_system
+            ):
+                raise Blocked("Política, catálogo e identidade física não coincidem")
         guard()
-        postgres = Postgres(dsn, os.environ["PGMANAGER_SYSTEM_IDENTIFIER"])
+        postgres = Postgres(dsn, expected_system)
         try:
             states = reconcile(
                 postgres,
@@ -242,7 +264,19 @@ def deploy(api, policy, snapshot):
                     state = {"status": "BLOCKED", "pre": "EXPIRY", "post": "SKIPPED"}
                     states[sha] = state
                 else:
-                    proof = sign(key, payload(sha, grant, state, policy, snapshot, run, now))
+                    proof = sign(
+                        key,
+                        payload(
+                            sha,
+                            grant,
+                            state,
+                            policy,
+                            snapshot,
+                            run,
+                            now,
+                            system_identifier=postgres.system_identifier,
+                        ),
+                    )
             report(api, policy, grant, state, proof)
         print_changes({sha: state["status"] for sha, state in states.items()})
     else:
@@ -253,7 +287,7 @@ def deploy(api, policy, snapshot):
     return int(any(s["status"] in ("FAILED", "DRIFT", "BLOCKED") for s in states.values()))
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("validate")
@@ -265,6 +299,12 @@ def main():
     discovery.add_argument("--issue", default=0, type=int)
     sub.add_parser("projects")
     sub.add_parser("deploy")
+    release = sub.add_parser("deploy-release")
+    release.add_argument("request_sha256")
+    adoption = sub.add_parser("adopt-catalog")
+    adoption.add_argument("request_sha256")
+    for action in ("stage-security", "execute-maintenance"):
+        sub.add_parser(action).add_argument("request_sha256")
     sub.add_parser("verify-main")
     comparison = sub.add_parser("shadow")
     comparison.add_argument("contract")
@@ -273,7 +313,8 @@ def main():
     verification.add_argument("binding")
     verification.add_argument("public_key")
     verification.add_argument("main_sha")
-    args = parser.parse_args()
+    verification.add_argument("--environment", choices=("dev", "prd"))
+    args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
             from pathlib import Path
@@ -291,7 +332,11 @@ def main():
             from pathlib import Path
 
             verified = verify(
-                read(Path(args.receipt)), args.public_key, read(Path(args.binding)), args.main_sha
+                read(Path(args.receipt)),
+                args.public_key,
+                read(Path(args.binding)),
+                args.main_sha,
+                environment=args.environment,
             )
             print(canonical(verified).decode())
             return 0
@@ -313,8 +358,32 @@ def main():
             sync_projects(api, GitHub(os.environ.get("PROJECTS_TOKEN")), policy)
         elif args.command == "deploy":
             return deploy(api, policy, revision())
+        elif args.command == "deploy-release":
+            from postgres_manager.deployments.release import deploy_release
+
+            return deploy_release(
+                api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
+        elif args.command == "adopt-catalog":
+            from postgres_manager.catalog.adoption import adopt_catalog
+
+            return adopt_catalog(
+                api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
+        elif args.command == "stage-security":
+            from postgres_manager.security.requests import stage_security
+
+            return stage_security(
+                api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
+        elif args.command == "execute-maintenance":
+            from postgres_manager.operations.requests import execute_maintenance
+
+            return execute_maintenance(
+                api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
         return 0
-    except (Invalid, GitHubError, Blocked, Drift) as error:
+    except (ValueError, RuntimeError) as error:
         print(str(error), file=sys.stderr)
     except (psycopg.Error, OSError, subprocess.SubprocessError, KeyError):
         print(

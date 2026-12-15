@@ -53,7 +53,7 @@ def sign(key, payload):
     return envelope
 
 
-def verify(envelope, key, binding, expected_revision, *, now=None):
+def verify(envelope, key, binding, expected_revision, *, environment=None, now=None):
     now = now or datetime.now(timezone.utc)
     validate(binding, "binding")
     validate(envelope, "signed_receipt")
@@ -66,6 +66,9 @@ def verify(envelope, key, binding, expected_revision, *, now=None):
     age = now - datetime.fromisoformat(payload["verified_at"])
     proof = payload["resource"]
     expected = binding["resource"]
+    scope = binding.get("scope")
+    if environment is not None and (scope is None or scope["environment"] != environment):
+        raise Invalid("Binding fora do ambiente esperado")
     if (
         payload["status"] != "VERIFIED"
         or payload["pre"] != "PASS"
@@ -75,6 +78,7 @@ def verify(envelope, key, binding, expected_revision, *, now=None):
         or (payload.get("expires_at") and datetime.fromisoformat(payload["expires_at"]) <= now)
         or payload["project"] != binding["project"]
         or payload["instance"] != binding["instance"]
+        or payload.get("scope") != scope
         or payload["request_sha256"] != binding["request_sha256"]
         or digest(envelope) != binding["receipt_sha256"]
         or proof
@@ -90,7 +94,7 @@ def verify(envelope, key, binding, expected_revision, *, now=None):
     return payload
 
 
-def payload(sha, grant, state, policy, revision, run, now):
+def payload(sha, grant, state, policy, revision, run, now, *, system_identifier=None):
     item = grant["request"]
     spec = item["spec"]
     identity = {
@@ -114,6 +118,13 @@ def payload(sha, grant, state, policy, revision, run, now):
         "resource": {"kind": item["kind"], **identity},
         "run": run,
     }
+    if "environment" in policy:
+        if not system_identifier:
+            raise Invalid("Instância física em falta para a emissão do recibo")
+        value["scope"] = {
+            "environment": policy["environment"],
+            "system_identifier_sha256": digest(system_identifier),
+        }
     if "adoption_commit" in grant:
         value["adoption_commit"] = grant["adoption_commit"]
     deadline = state.get("expires_at", item.get("expires_at"))

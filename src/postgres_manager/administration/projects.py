@@ -233,6 +233,7 @@ def ensure_view(graph, owner, project, view):
                     in {"Title", "Status", "Milestone", "Area", "Consumer", "Contract", "Assignees"}
                 ],
             },
+            api_version="2026-03-10",
         )
     else:
         expected = [g["id"] for g in groups]
@@ -341,7 +342,7 @@ def sync_projects(api, graph, policy):
     repo_id = api.get(f"repos/{policy['repository']}")["node_id"]
     for lane, cards in grouped.items():
         spec = config[lane]
-        owner, project = ensure_project(graph, config["owner"], repo_id, spec["title"], lane)
+        _, project = ensure_project(graph, config["owner"], repo_id, spec["title"], lane)
         wanted = {
             "Status": sorted(
                 {"Todo", "In Progress", "Done", "Awaiting review", "Draft", *STATUS.values()}
@@ -360,5 +361,5 @@ def sync_projects(api, graph, policy):
         sync_cards(graph, project, cards)
         for view in spec["views"]:
             if set(view["group_by"]) <= set(fields(project)):
-                ensure_view(graph, owner, project, view)
+                ensure_view(graph, config["owner"], project, view)
         print(json.dumps({"project": project["url"], "cards": len(cards)}))

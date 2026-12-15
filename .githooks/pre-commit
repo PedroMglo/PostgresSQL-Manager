@@ -2,4 +2,4 @@
 set -eu
 gitleaks git --pre-commit --staged --redact --no-banner .
 python3 -m unittest discover -s tests
-ruff check scripts tests
+ruff check src scripts tests

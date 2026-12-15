@@ -1,0 +1,41 @@
+name: PostgreSQL approved operation
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Operação administrativa aprovada
+        type: choice
+        options: [deploy-release, adopt-catalog, stage-security, execute-maintenance]
+        required: true
+      request_sha256:
+        description: SHA-256 do pedido aprovado
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+  statuses: read
+  issues: write
+  pull-requests: read
+concurrency:
+  group: postgresql-operational-writer
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && vars.POSTGRES_MANAGER_ENABLED == 'true'
+    runs-on: [self-hosted, linux, postgresql-manager]
+    environment: postgresql
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: '"$PGMANAGER_PYTHON" "$PGMANAGER_CODE_ROOT/postgresctl" admin "$OPERATION" "$REQUEST_SHA256"'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONSUMER_READ_TOKEN: ${{ secrets.POSTGRES_CONSUMER_READ_TOKEN }}
+          PGMANAGER_ENABLED: ${{ vars.POSTGRES_MANAGER_ENABLED }}
+          PGMANAGER_AUTHORITY_ROOT: ${{ github.workspace }}
+          REQUEST_SHA256: ${{ inputs.request_sha256 }}
+          OPERATION: ${{ inputs.operation }}

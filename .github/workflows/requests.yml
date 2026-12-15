@@ -2,7 +2,7 @@ name: PostgreSQL requests
 on:
   push:
     branches: [main]
-    paths: ['requests/**', 'policies/authority.json', 'scripts/pgmanager/**', 'contracts/**']
+    paths: ['requests/**', 'policies/authority.json', 'scripts/pgmanager/**', 'src/postgres_manager/**', 'contracts/**']
   issue_comment:
     types: [created]
   schedule:
@@ -32,5 +32,6 @@ jobs:
       - run: python -m scripts.pgmanager requests --issue "${ISSUE_NUMBER:-0}"
         env:
           GH_TOKEN: ${{ github.token }}
+          CONSUMER_READ_TOKEN: ${{ secrets.POSTGRES_CONSUMER_READ_TOKEN }}
           DECISION_TOKEN: ${{ secrets.POSTGRES_DECISION_TOKEN }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}

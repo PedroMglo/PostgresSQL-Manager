@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.postgresql-manager.dev/v1/maintenance-operation.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "kind",
+    "operation",
+    "project",
+    "id",
+    "depends_on",
+    "spec"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "kind": {
+      "const": "maintenance-operation"
+    },
+    "operation": {
+      "const": "execute"
+    },
+    "project": {
+      "$ref": "common.schema.json#/$defs/project"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/name"
+    },
+    "depends_on": {
+      "type": "array",
+      "maxItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.schema.json#/$defs/digest"
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "instance",
+        "environment",
+        "catalog_sha256"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "inventory",
+            "maintenance-check",
+            "backup",
+            "restore-test"
+          ]
+        },
+        "instance": {
+          "$ref": "control-plane-common.schema.json#/$defs/id"
+        },
+        "environment": {
+          "$ref": "control-plane-common.schema.json#/$defs/environment"
+        },
+        "catalog_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "archive_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        }
+      },
+      "if": {
+        "properties": {
+          "action": {
+            "const": "restore-test"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "archive_sha256"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "archive_sha256"
+          ]
+        }
+      }
+    }
+  }
+}

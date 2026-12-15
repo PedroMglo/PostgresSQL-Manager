@@ -17,8 +17,15 @@
       "pattern": "^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+(?![\\s\\S])"
     },
     "instance": {
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+        },
+        {
+          "$ref": "control-plane-common.schema.json#/$defs/id"
+        }
+      ]
     },
     "administrators": {
       "type": "array",
@@ -54,6 +61,9 @@
           }
         }
       }
+    },
+    "environment": {
+      "$ref": "control-plane-common.schema.json#/$defs/environment"
     }
   }
 }

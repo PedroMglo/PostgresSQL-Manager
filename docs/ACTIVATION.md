@@ -8,7 +8,8 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
 
 1. Prepare um ruleset inicial de main a partir de
    [policies/main-ruleset.json](../policies/main-ruleset.json), com os checks
-   quality e secrets. O check approval usa a versão confiável presente em
+   quality e secrets e a regra nativa de assinaturas verificadas. O check
+   approval usa a versão confiável presente em
    main. Reveja o PR inicial e faça merge protegido após revisão independente.
    Aplique em seguida o ruleset completo com o check approval. Estes passos
    exigem uma identidade com Administration write.
@@ -19,7 +20,7 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
    # Depois de o PR inicial chegar à main, use o ID do mesmo ruleset.
    gh api -X PUT "repos/PedroMglo/PostgresSQL-Manager/rulesets/$RULESET_ID" --input policies/main-ruleset.json
    ~~~
-2. Confirme scope refs/heads/main, revisão independente, CODEOWNERS, checks
+2. Confirme scope refs/heads/main, revisão independente, CODEOWNERS, assinaturas, checks
    atualizados da GitHub Actions e ausência de bypass. Garanta um segundo revisor
    elegível e ajuste CODEOWNERS para o grupo de manutenção quando aplicável.
    Verifique `gh api repos/PedroMglo/PostgresSQL-Manager/rules/branches/main`
@@ -27,15 +28,22 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
 3. Configure em Settings → Secrets and variables → Actions o secret
    POSTGRES_DECISION_TOKEN de uma identidade automática distinta do administrador
    que aprova. Conceda Contents write e Pull requests write no repositório alvo.
-   Use uma identidade cujos eventos de PR disparem Actions. Sem o secret, o
-   workflow descobre issues e permite um PR manual no mesmo formato.
+   Use uma identidade cujos eventos de PR disparem Actions. O commit do bot é
+   criado por GraphQL e a PR só é aberta com assinatura verificada. Para uma PR
+   do bot, use Merge commit com o administrador autorizado após a revisão
+   independente. Sem o secret, o workflow descobre issues e permite uma PR
+   manual com commit assinado no mesmo formato.
 4. Configure POSTGRES_PROJECTS_TOKEN com acesso Projects read/write sobre a
    conta proprietária. Para token clássico, use o scope project. Defina
    POSTGRES_PROJECTS_ENABLED=true e execute **PostgreSQL Projects**. Confirme
    URLs, cartões, campos e vistas de policies/projects.json. Se o agrupamento
    de uma vista existente divergir, ajuste Group by e execute novamente.
 5. Registe um consumidor por PR em policies/authority.json, num repositório
-   Git legível pela credencial de descoberta. Publique o pedido em
+   Git legível pela credencial de descoberta. Para consumidores privados, use
+   um repositório de autoridade privado e configure `POSTGRES_CONSUMER_READ_TOKEN`
+   com Contents read nos repositórios de origem autorizados. Os workflows usam
+   essa credencial para ler os contratos e a credencial do repositório de
+   autoridade para gerir issues e validar PRs. Publique o pedido em
    `requests/<project>/<id>.json` e execute **PostgreSQL requests**. Confirme
    issue, parent e bloqueios nativos. Submeta os contratos de pré-requisito
    primeiro. Comente `/approve <sha256>` e reveja o PR gerado. O administrador

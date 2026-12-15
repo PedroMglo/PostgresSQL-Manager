@@ -18,8 +18,15 @@
       "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
     },
     "instance": {
-      "type": "string",
-      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+        },
+        {
+          "$ref": "control-plane-common.schema.json#/$defs/id"
+        }
+      ]
     },
     "resource": {
       "type": "object",
@@ -51,6 +58,9 @@
     "receipt_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "scope": {
+      "$ref": "control-plane-common.schema.json#/$defs/instance_scope"
     }
   }
 }

@@ -7,8 +7,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .contracts import Invalid, digest, load, request
-from .git_state import decision_path, path_for, validate_decision
+from .contracts import DEDICATED, Invalid, digest, load, request
+from .git_state import decision_path, path_for, validate_decision, verified_commit
 
 BOT = "github-actions[bot]"
 SHA = r"[0-9a-f]{64}"
@@ -27,10 +27,11 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, token):
+    def __init__(self, token, *, consumer_token=None):
         if not token:
             raise GitHubError("Credencial GitHub em falta")
         self.token = token
+        self.consumer_reader = GitHub(consumer_token) if consumer_token else None
 
     def send(self, method, path, body=None, *, api_version="2022-11-28"):
         if not re.fullmatch(r"[a-zA-Z0-9_?=./%&+,-]+", path) or ".." in path.split("/"):
@@ -102,11 +103,27 @@ def main_protection(api, repo, snapshot):
             for r in reviews
         )
         or not {"quality", "approval", "secrets"} <= checks
-        or not {"deletion", "non_fast_forward"} <= {r["type"] for r in rules}
+        or not {"deletion", "non_fast_forward", "required_signatures"} <= {r["type"] for r in rules}
     ):
         raise GitHubError(
-            "Ruleset de main sem revisão, checks vinculados, atualização ou proteção do histórico"
+            "Ruleset de main sem revisão, checks vinculados, assinaturas ou proteção do histórico"
         )
+    if not verified_commit(api, repo, snapshot):
+        raise GitHubError("A revisão em execução exige assinatura verificada")
+
+
+def consumer_reader(api, policy, repository):
+    authority = policy["repository"]
+    if repository == authority:
+        return api
+    reader = api.consumer_reader or api
+    source_visibility = reader.get(f"repos/{repository}").get("visibility")
+    if (
+        source_visibility != "public"
+        and api.get(f"repos/{authority}").get("visibility") != "private"
+    ):
+        raise Invalid("Pedidos de consumidores privados requerem autoridade GitHub privada")
+    return reader
 
 
 def remote_request(api, source):
@@ -128,15 +145,18 @@ def remote_request(api, source):
 def validate_origin(api, value, policy, *, check_branch=True):
     validate_decision(value, policy)
     source = value["source"]
+    reader = consumer_reader(api, policy, source["repository"])
     if check_branch:
         tracking = policy["projects"][value["request"]["project"]]["branch"]
-        branch = api.get(f"repos/{source['repository']}/branches/{quote(tracking, safe='')}")
+        branch = reader.get(f"repos/{source['repository']}/branches/{quote(tracking, safe='')}")
         tip = branch["commit"]["sha"]
         if tip != source["commit"]:
-            comparison = api.get(f"repos/{source['repository']}/compare/{source['commit']}...{tip}")
+            comparison = reader.get(
+                f"repos/{source['repository']}/compare/{source['commit']}...{tip}"
+            )
             if comparison["merge_base_commit"]["sha"] != source["commit"]:
                 raise Invalid("Commit do pedido fora da branch registada")
-    if remote_request(api, source) != value["request"]:
+    if remote_request(reader, source) != value["request"]:
         raise Invalid("Pedido imutável diverge da decisão")
 
 
@@ -144,9 +164,10 @@ def discover(api, policy):
     found = {}
     for project, origin in sorted(policy["projects"].items()):
         repo = origin["repository"]
+        reader = consumer_reader(api, policy, repo)
         ref = quote(origin["branch"], safe="")
-        commit = api.get(f"repos/{repo}/branches/{ref}")["commit"]["sha"]
-        tree = api.get(f"repos/{repo}/git/trees/{commit}?recursive=1")
+        commit = reader.get(f"repos/{repo}/branches/{ref}")["commit"]["sha"]
+        tree = reader.get(f"repos/{repo}/git/trees/{commit}?recursive=1")
         if tree["truncated"]:
             raise GitHubError("Árvore Git truncada")
         prefix = f"requests/{project}/"
@@ -157,7 +178,7 @@ def discover(api, policy):
             if entry["mode"] != "100644" or "/" in path.removeprefix(prefix):
                 raise Invalid("Pedido tem de ser um ficheiro regular no diretório canónico")
             source = {"repository": repo, "commit": commit, "path": path}
-            value = remote_request(api, source)
+            value = remote_request(reader, source)
             found[digest(value)] = (value, source)
     return found
 
@@ -210,6 +231,9 @@ def ensure_relation(api, issue_path, relation, related, relation_id):
 
 def publish(api, policy, found):
     root = f"repos/{policy['repository']}"
+    if any(value["kind"] in DEDICATED for value, _ in found.values()):
+        if api.get(root).get("visibility") != "private":
+            raise Invalid("Pedidos de release e adoção requerem autoridade GitHub privada")
     all_issues = list(api.pages(root + "/issues?state=all"))
     known = {}
     parents = {}
@@ -343,19 +367,30 @@ def create_decision_pr(api, writer, policy, value, snapshot):
         (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
     ).decode()
     if ref is None or ref["object"]["sha"] == snapshot:
-        writer.send(
-            "PUT",
-            f"{root}/contents/{path}",
-            {
-                "branch": branch,
-                "content": content,
-                "message": f"Decisão PostgreSQL {action} {sha[:12]}",
+        response = writer.graphql(
+            """mutation($input: CreateCommitOnBranchInput!) {
+                createCommitOnBranch(input: $input) {
+                    commit { oid signature { isValid state } }
+                }
+            }""",
+            input={
+                "branch": {"repositoryNameWithOwner": repo, "branchName": branch},
+                "expectedHeadOid": snapshot,
+                "message": {"headline": f"Decisão PostgreSQL {action} {sha[:12]}"},
+                "fileChanges": {"additions": [{"path": path, "contents": content}]},
             },
         )
+        created = response["createCommitOnBranch"]["commit"]
+        signature = created.get("signature") or {}
+        if signature.get("isValid") is not True or signature.get("state") != "VALID":
+            raise GitHubError("A revisão automatizada exige assinatura verificada")
     else:
-        existing = api.get(f"{root}/contents/{path}?ref={quote(branch, safe='')}")
+        existing_sha = ref["object"]["sha"]
+        existing = api.get(f"{root}/contents/{path}?ref={existing_sha}")
         if load(base64.b64decode(existing["content"])) != value:
             raise Invalid("Branch de decisão já existe com outro conteúdo")
+        if not verified_commit(api, repo, existing_sha):
+            raise GitHubError("A revisão existente da decisão exige assinatura verificada")
     writer.send(
         "POST",
         root + "/pulls",

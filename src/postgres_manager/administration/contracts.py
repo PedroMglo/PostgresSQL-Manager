@@ -5,13 +5,13 @@ import json
 import re
 from collections import defaultdict
 from datetime import datetime
-from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
-ROOT = Path(__file__).resolve().parents[2]
+from postgres_manager.settings import ROOT
+
 KINDS = (
     "database",
     "schema",
@@ -23,7 +23,12 @@ KINDS = (
     "index",
     "extension",
     "migration",
+    "sql-release",
+    "catalog-adoption",
+    "security-operation",
+    "maintenance-operation",
 )
+DEDICATED = {"sql-release", "catalog-adoption", "security-operation", "maintenance-operation"}
 SCHEMA_BASE = "https://postgresql-manager.invalid/v1/"
 MAX_BYTES = 65536
 
@@ -41,9 +46,9 @@ def unique_object(pairs):
     return value
 
 
-def load(raw):
-    if len(raw) > MAX_BYTES:
-        raise Invalid("Documento excede 64 KiB")
+def load(raw, *, max_bytes=MAX_BYTES):
+    if len(raw) > max_bytes:
+        raise Invalid("Documento excede o limite admitido")
     try:
         return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
     except (UnicodeError, RecursionError, json.JSONDecodeError):
@@ -75,11 +80,11 @@ def adoption_fingerprint(system_identifier, sha, oid):
     )
 
 
-def read(path):
+def read(path, *, max_bytes=MAX_BYTES):
     if not path.is_file() or path.is_symlink():
         raise Invalid("Esperado ficheiro JSON regular")
     with path.open("rb") as file:
-        return load(file.read(MAX_BYTES + 1))
+        return load(file.read(max_bytes + 1), max_bytes=max_bytes)
 
 
 def validators():
@@ -184,6 +189,12 @@ def resource_key(item):
             fields = (s["database"], s["schema"], s["name"])
         case "extension":
             fields = (s["database"], s["name"])
+        case "security-operation" | "maintenance-operation":
+            fields = (item["project"], item["id"], s["instance"])
+        case "catalog-adoption":
+            fields = (s["instance"], item["project"], s["observed_sha256"])
+        case "sql-release":
+            fields = (s["instance"], s["database"], s["schema"], s["tag"])
         case "migration":
             fields = (s["database"], s["schema"], s["table"], s["column"]["name"])
     return (kind, *fields)
@@ -193,6 +204,8 @@ def immediate_requirements(item):
     s = item["spec"]
     kind = item["kind"]
     required = set()
+    if kind in DEDICATED:
+        return required
     if "database" in s:
         required.add(("database", s["database"]))
     if kind != "schema" and "schema" in s:
@@ -244,7 +257,9 @@ def plan(items):
                 or not items[by_key["role", s["member"]]]["spec"]["login"]
             ):
                 raise Invalid("Apenas membros LOGIN em grupos NOLOGIN")
-        if "schema" in s and kind != "schema":
+        if any(items[d]["kind"] in DEDICATED for d in deps):
+            raise Invalid("Dependência de operação dedicada incompatível")
+        if "schema" in s and kind not in DEDICATED | {"schema"}:
             purpose = items[by_key["schema", s["database"], s["schema"]]]["spec"]["purpose"]
             if kind in ("table", "index", "migration") and purpose != "managed":
                 raise Invalid("DDL administrativo confinado a schemas managed")

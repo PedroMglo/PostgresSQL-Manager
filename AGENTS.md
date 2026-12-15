@@ -5,7 +5,7 @@ incluindo arranque, restauro, alterações de acesso e configuração de serviç
 exigem autorização explícita. Os ensaios usam clusters descartáveis e dados
 sintéticos.
 
-O repositório é público. Inventários reais, SQL de clientes, dumps, logs,
+O repositório de autoridade é privado. Inventários reais, SQL de clientes, dumps, logs,
 credenciais e material TLS ficam em armazenamento privado. `local/` está
 ignorado pelo Git. As integrações globais do Fedora pertencem a sysworkspace.
 

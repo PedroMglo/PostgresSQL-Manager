@@ -1,11 +1,13 @@
 """Ensaio de gestão exclusivamente em PostgreSQL Docker efémero e sintético."""
 
+import json
 import secrets
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import psycopg
 from manager_fixture import fixture, item
@@ -15,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.pgmanager.adoption import shadow  # noqa: E402
 from scripts.pgmanager.contracts import digest  # noqa: E402
 from scripts.pgmanager.postgres import Blocked, Postgres, one  # noqa: E402
+from scripts.pgmanager.receipts import payload, sign  # noqa: E402
 from scripts.pgmanager.reconcile import reconcile  # noqa: E402
 
 IMAGE = "pgvector/pgvector:pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782"
@@ -52,6 +55,64 @@ def expect_denied(action):
         ), str(error)
     else:
         raise AssertionError("Operação indevida passou")
+
+
+def assert_connect_receipt(request, actual_state, system_id):
+    assert actual_state["status"] == "VERIFIED"
+    revision = "a" * 40
+    request_hash = digest(request)
+    with TemporaryDirectory() as area:
+        directory = Path(area)
+        key = directory / "key"
+        public_key = directory / "public"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+        subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", public_key], check=True)
+        evidence = payload(
+            request_hash,
+            {"request": request, "merge_commit": revision, "pr": 1, "issue": 1},
+            actual_state,
+            {"instance": "fixture-dev", "environment": "dev"},
+            revision,
+            "1",
+            datetime.now(timezone.utc),
+            system_identifier=system_id,
+        )
+        envelope = sign(key, evidence)
+        receipt_path = directory / "receipt.json"
+        binding_path = directory / "binding.json"
+        receipt_path.write_text(json.dumps(envelope))
+        binding = {
+            "version": 1,
+            "instance": "fixture-dev",
+            "project": "demo",
+            "scope": {"environment": "dev", "system_identifier_sha256": digest(system_id)},
+            "request_sha256": request_hash,
+            "receipt_sha256": digest(envelope),
+            "resource": {
+                "database": "demo__data",
+                "role": "demo__writer",
+                "credential_ref": "opaque",
+            },
+        }
+        binding_path.write_text(json.dumps(binding))
+        cli = Path(__file__).resolve().parents[1] / "postgresctl"
+        cmd = [
+            sys.executable,
+            cli,
+            "admin",
+            "verify-receipt",
+            receipt_path,
+            binding_path,
+            public_key,
+            revision,
+            "--environment",
+        ]
+        result = subprocess.run([*cmd, "dev"], capture_output=True, check=True, timeout=15)
+        assert json.loads(result.stdout) == evidence
+        assert subprocess.run([*cmd, "prd"], capture_output=True, timeout=15).returncode == 1
+        binding["scope"]["system_identifier_sha256"] = digest("other")
+        binding_path.write_text(json.dumps(binding))
+        assert subprocess.run([*cmd, "dev"], capture_output=True, timeout=15).returncode == 1
 
 
 def run(dsn):
@@ -171,6 +232,9 @@ def run(dsn):
         assert all(state["status"] == "VERIFIED" for state in result.values()), result
         result = reconcile(native, approvals, {}, lambda: None, now=NOW)
         assert not any(state.get("changed") for state in result.values()), result
+        assert_connect_receipt(
+            values["writer_connect"], result[ids["writer_connect"]], native.system_identifier
+        )
 
         with connect(dsn, "postgres") as admin:
             admin.execute("GRANT pg_read_all_data TO demo__reader")
@@ -252,7 +316,7 @@ def run(dsn):
             )[0]
         print(
             f"PASS: {len(approvals)} contratos, idempotência, dois consumidores, SCRAM, "
-            "dependências, adoção, recovery, drift e revogação/expiração"
+            "dependências, adoção, recovery, drift, recibo CONNECT de DEV e revogação/expiração"
         )
     finally:
         native.close()

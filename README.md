@@ -58,3 +58,7 @@ Os backups cifrados usam `POSTGRES_OPS_STATE`. Defina
 - [Ativação de main, Projects e runner](docs/ACTIVATION.md)
 - [Testes isolados, operações, adoção e recuperação](docs/OPERATIONS.md)
 - [Agent Harness](docs/AGENT-HARNESS.md)
+
+O [desenho do Control Plane](docs/CONTROL-PLANE.md) descreve a fronteira com o
+Airflow e os pontos de entrada compatíveis. O
+[catálogo privado](catalog/README.md) permite validar e comparar instâncias DEV/PRD.
