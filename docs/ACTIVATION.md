@@ -25,14 +25,15 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
    elegível e ajuste CODEOWNERS para o grupo de manutenção quando aplicável.
    Verifique `gh api repos/PedroMglo/PostgresSQL-Manager/rules/branches/main`
    e protected: true em `gh api repos/PedroMglo/PostgresSQL-Manager/branches/main`.
-3. Configure em Settings → Secrets and variables → Actions o secret
-   POSTGRES_DECISION_TOKEN de uma identidade automática distinta do administrador
-   que aprova. Conceda Contents write e Pull requests write no repositório alvo.
-   Use uma identidade cujos eventos de PR disparem Actions. O commit do bot é
-   criado por GraphQL e a PR só é aberta com assinatura verificada. Para uma PR
-   do bot, use Merge commit com o administrador autorizado após a revisão
-   independente. Sem o secret, o workflow descobre issues e permite uma PR
-   manual com commit assinado no mesmo formato.
+3. Configure uma GitHub App privada instalada apenas no PostgresSQL-Manager,
+   com Contents write e Pull requests write. Em Settings → Secrets and variables
+   → Actions, registe `POSTGRES_DECISION_APP_ID` nas variáveis do repositório e
+   `POSTGRES_DECISION_APP_PRIVATE_KEY` nos secrets do repositório. A main
+   protegida emite um token de instalação de curta duração para criar o commit
+   assinado e o PR. O administrador autorizado revê e faz Merge commit. Uma
+   instalação anterior pode continuar a usar `POSTGRES_DECISION_TOKEN` quando
+   o App ID estiver vazio. Sem identidade de escrita, o workflow continua a
+   descobrir issues, e uma identidade autorizada pode abrir o PR manualmente.
 4. Configure POSTGRES_PROJECTS_TOKEN com acesso Projects read/write sobre a
    conta proprietária. Para token clássico, use o scope project. Defina
    POSTGRES_PROJECTS_ENABLED=true e execute **PostgreSQL Projects**. Confirme
