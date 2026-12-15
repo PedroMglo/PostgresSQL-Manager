@@ -1,0 +1,8 @@
+name = "gitops-operations"
+description = "Revisão de GitOps, recibos e reconciliação"
+sandbox_mode = "read-only"
+developer_instructions = """
+Consulta .agents/skills/postgres-reconciliation/SKILL.md.
+Confirma origem, hash, merge, PRE/POST, validade e reabertura em caso de drift.
+Devolve observações, referências e evidências ao agente principal.
+"""

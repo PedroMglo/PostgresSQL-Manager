@@ -1,0 +1,35 @@
+{
+  "owner": "PedroMglo",
+  "engineering": {
+    "title": "PostgresSQL-Manager — Engineering",
+    "areas": {
+      "1": "Governance",
+      "2": "Contracts",
+      "3": "Provisioning",
+      "4": "GitOps",
+      "5": "GitHub",
+      "6": "Maintenance",
+      "7": "Activation"
+    },
+    "views": [
+      {"name": "Engineering backlog", "layout": "board", "filter": "is:open", "group_by": ["Status"]},
+      {"name": "By area", "layout": "table", "filter": "is:open", "group_by": ["Area"]},
+      {"name": "Milestones", "layout": "table", "filter": "", "group_by": ["Milestone"]},
+      {"name": "Blocked", "layout": "table", "filter": "status:Blocked", "group_by": ["Area"]},
+      {"name": "History", "layout": "table", "filter": "is:closed", "group_by": ["Milestone"]}
+    ]
+  },
+  "operations": {
+    "title": "PostgresSQL-Manager — Operations",
+    "views": [
+      {"name": "Operations queue", "layout": "board", "filter": "is:open", "group_by": ["Status"]},
+      {"name": "By consumer", "layout": "table", "filter": "is:issue", "group_by": ["Consumer"]},
+      {"name": "By contract", "layout": "table", "filter": "is:issue", "group_by": ["Contract"]},
+      {"name": "Awaiting decision", "layout": "table", "filter": "status:\"Awaiting approval\"", "group_by": ["Consumer"]},
+      {"name": "Approval review", "layout": "table", "filter": "is:pr is:open", "group_by": ["Consumer"]},
+      {"name": "Action required", "layout": "table", "filter": "status:Blocked,Drift,Failed,Expired,Revoked", "group_by": ["Contract"]},
+      {"name": "Receipts", "layout": "table", "filter": "is:issue status:Verified", "group_by": ["Consumer"]},
+      {"name": "History", "layout": "table", "filter": "is:closed", "group_by": ["Contract"]}
+    ]
+  }
+}

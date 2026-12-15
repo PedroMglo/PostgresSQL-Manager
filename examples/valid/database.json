@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "kind": "database",
+  "id": "data",
+  "project": "demo",
+  "operation": "create",
+  "depends_on": [],
+  "spec": {
+    "name": "demo__data",
+    "connection_limit": 30
+  }
+}

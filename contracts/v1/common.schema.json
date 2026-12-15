@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+    },
+    "project": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}(?![\\s\\S])"
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "nullable"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+        },
+        "type": {
+          "enum": [
+            "smallint",
+            "integer",
+            "bigint",
+            "text",
+            "boolean",
+            "numeric",
+            "date",
+            "timestamptz",
+            "uuid",
+            "jsonb"
+          ]
+        },
+        "nullable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z(?![\\s\\S])"
+    }
+  }
+}

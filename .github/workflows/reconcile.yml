@@ -1,0 +1,32 @@
+name: Reconcile PostgreSQL
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  statuses: read
+  issues: write
+  pull-requests: read
+concurrency:
+  group: postgresql-operational-writer
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main' && vars.POSTGRES_MANAGER_ENABLED == 'true'
+    runs-on: [self-hosted, linux, postgresql-manager]
+    environment: postgresql
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: '"$PGMANAGER_PYTHON" -m scripts.pgmanager deploy'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PGMANAGER_ENABLED: ${{ vars.POSTGRES_MANAGER_ENABLED }}
+          PGMANAGER_ADOPTION_ENABLED: ${{ vars.POSTGRES_ADOPTION_ENABLED }}

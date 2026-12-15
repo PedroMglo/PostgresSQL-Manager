@@ -1,0 +1,8 @@
+name = "contract-compliance"
+description = "Revisão de contratos e dependências"
+sandbox_mode = "read-only"
+developer_instructions = """
+Consulta .agents/skills/postgres-contracts/SKILL.md.
+Compara JSON Schema, exemplos, operações e conflitos de identidade.
+Devolve observações, referências e evidências ao agente principal.
+"""

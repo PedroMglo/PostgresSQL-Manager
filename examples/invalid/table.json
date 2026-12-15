@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "kind": "table",
+  "id": "events",
+  "project": "demo",
+  "operation": "create",
+  "depends_on": [
+    "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+    "7dd694410d2004aeb88026925a11f4c931a0838f04ecff70dbc310ea8349caca"
+  ],
+  "spec": {
+    "database": "demo__data",
+    "schema": "managed",
+    "name": "events",
+    "columns": [
+      {
+        "name": "id",
+        "type": "bigint",
+        "nullable": false
+      },
+      {
+        "name": "created",
+        "type": "timestamptz",
+        "nullable": true
+      }
+    ],
+    "sql": "SELECT 1"
+  }
+}

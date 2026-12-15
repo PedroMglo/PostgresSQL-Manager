@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "project",
+    "instance",
+    "resource",
+    "request_sha256",
+    "receipt_sha256"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "project": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
+    },
+    "instance": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "database",
+        "role",
+        "credential_ref"
+      ],
+      "properties": {
+        "database": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+        },
+        "credential_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,79}(?![\\s\\S])"
+        }
+      }
+    },
+    "request_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "receipt_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+    }
+  }
+}

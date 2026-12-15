@@ -1,0 +1,204 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "kind",
+    "id",
+    "project",
+    "operation",
+    "depends_on",
+    "spec"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "kind": {
+      "const": "access"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+    },
+    "project": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
+    },
+    "operation": {
+      "const": "grant"
+    },
+    "depends_on": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 64
+    },
+    "spec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "database",
+            "grantee",
+            "privilege"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
+                "database"
+              ]
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "grantee": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "privilege": {
+              "enum": [
+                "CONNECT",
+                "TEMPORARY"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "database",
+            "schema",
+            "grantee",
+            "privilege"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
+                "schema"
+              ]
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "grantee": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "privilege": {
+              "enum": [
+                "USAGE",
+                "CREATE"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "database",
+            "schema",
+            "name",
+            "grantee",
+            "privilege"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
+                "table"
+              ]
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "grantee": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "privilege": {
+              "enum": [
+                "SELECT",
+                "INSERT",
+                "UPDATE",
+                "DELETE",
+                "REFERENCES"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "database",
+            "schema",
+            "name",
+            "grantee",
+            "privilege"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
+                "sequence"
+              ]
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "grantee": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "privilege": {
+              "enum": [
+                "USAGE",
+                "SELECT",
+                "UPDATE"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "expires_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    }
+  },
+  "title": "access",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,657 @@
+"""DDL/DCL estrutural e verificação via catálogos nativos PostgreSQL 18."""
+
+import uuid
+
+import psycopg
+from psycopg import sql
+
+from .contracts import adoption_fingerprint, resource_key
+
+INTERNAL = "manager_internal"
+LOCK = 317420261101
+
+
+class Drift(RuntimeError):
+    """Estado observado diferente do estado gerido."""
+
+
+class Blocked(RuntimeError):
+    """Pré-condição operacional em falta."""
+
+
+def ident(*names):
+    return sql.Identifier(*names)
+
+
+def fixed(value, allowed):
+    if value not in allowed:
+        raise Blocked("Token SQL fora do catálogo")
+    return sql.SQL(value)
+
+
+def command(db, template, *parts):
+    db.execute(sql.SQL(template).format(*parts))
+
+
+def one(db, query, *params):
+    return db.execute(query, params).fetchone()
+
+
+def database_info(db, name):
+    return one(
+        db,
+        """
+        SELECT d.oid,d.datdba=dba.oid,d.datallowconn,d.datconnlimit,
+               NOT EXISTS (SELECT FROM aclexplode(coalesce(d.datacl,acldefault('d',d.datdba)))
+                           WHERE grantee=0), pg_encoding_to_char(d.encoding)
+        FROM pg_database d JOIN pg_roles dba ON dba.rolname=current_user WHERE d.datname=%s
+    """,
+        name,
+    )
+
+
+def role_info(db, name):
+    return one(
+        db,
+        """
+        SELECT oid,rolcanlogin,rolinherit,rolsuper,rolcreaterole,rolcreatedb,
+               rolreplication,rolbypassrls,rolconnlimit,rolvaliduntil
+        FROM pg_roles WHERE rolname=%s
+    """,
+        name,
+    )
+
+
+def schema_info(db, name):
+    return one(
+        db,
+        """
+        SELECT n.oid,r.rolname=current_user,
+               NOT EXISTS (SELECT FROM aclexplode(n.nspacl) WHERE grantee=0)
+        FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner WHERE n.nspname=%s
+    """,
+        name,
+    )
+
+
+def relation(db, s, name):
+    return one(
+        db,
+        """
+        SELECT c.oid,c.relkind,r.rolname=current_user,c.relpersistence,
+               c.relrowsecurity,c.relforcerowsecurity,c.relispartition
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname=%s AND c.relname=%s
+    """,
+        s["schema"],
+        name,
+    )
+
+
+def columns(db, oid):
+    return db.execute(
+        """
+        SELECT attname, format_type(atttypid,atttypmod), NOT attnotnull,
+               NOT atthasdef AND attidentity='' AND attgenerated=''
+        FROM pg_attribute WHERE attrelid=%s AND attnum>0 AND NOT attisdropped ORDER BY attnum
+    """,
+        (oid,),
+    ).fetchall()
+
+
+def expected_column(column):
+    kind = column["type"]
+    return (
+        column["name"],
+        "timestamp with time zone" if kind == "timestamptz" else kind,
+        column["nullable"],
+        True,
+    )
+
+
+def membership(db, s):
+    return db.execute(
+        """
+        SELECT m.admin_option,m.inherit_option,m.set_option,
+               m.grantor=(SELECT oid FROM pg_roles WHERE rolname=current_user)
+        FROM pg_auth_members m
+        WHERE roleid=(SELECT oid FROM pg_roles WHERE rolname=%s)
+          AND member=(SELECT oid FROM pg_roles WHERE rolname=%s)
+        ORDER BY m.grantor
+    """,
+        (s["group"], s["member"]),
+    ).fetchall()
+
+
+def access_state(db, s):
+    grantee = s["grantee"]
+    privilege = s["privilege"]
+    if s["target"] == "database":
+        target = one(db, "SELECT oid FROM pg_database WHERE datname=%s", s["database"])
+        query = """
+            SELECT a.is_grantable, a.grantor=d.datdba
+            FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a WHERE d.oid=%s
+        """
+        check = "SELECT has_database_privilege(%s,%s::oid,%s)"
+    elif s["target"] == "schema":
+        target = schema_info(db, s["schema"])
+        query = """
+            SELECT a.is_grantable, a.grantor=n.nspowner
+            FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a WHERE n.oid=%s
+        """
+        check = "SELECT has_schema_privilege(%s,%s::oid,%s)"
+    else:
+        target = relation(db, s, s["name"])
+        if target and target[1] not in {"table": ("r", "p"), "sequence": ("S",)}[s["target"]]:
+            raise Blocked("Tipo do objeto Access incompatível")
+        query = """
+            SELECT a.is_grantable, a.grantor=c.relowner
+            FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid=%s
+        """
+        check = (
+            "SELECT has_sequence_privilege(%s,%s::oid,%s)"
+            if s["target"] == "sequence"
+            else "SELECT has_table_privilege(%s,%s::oid,%s)"
+        )
+    if target is None:
+        raise Blocked("Objeto Access indisponível")
+    oid = target[0]
+    rows = db.execute(
+        query + " AND pg_get_userbyid(a.grantee)=%s AND a.privilege_type=%s ORDER BY a.grantor",
+        (oid, grantee, privilege),
+    ).fetchall()
+    return (oid, rows, one(db, check, grantee, oid, privilege)[0])
+
+
+def defaults(db, s):
+    kind = {"tables": "r", "sequences": "S"}[s["object_type"]]
+    return db.execute(
+        """
+        SELECT a.is_grantable,pg_get_userbyid(a.grantor)=%s
+        FROM pg_default_acl d JOIN pg_namespace n ON n.oid=d.defaclnamespace
+        CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+        WHERE n.nspname=%s AND pg_get_userbyid(d.defaclrole)=%s AND d.defaclobjtype=%s
+            AND pg_get_userbyid(a.grantee)=%s AND a.privilege_type=%s ORDER BY a.grantor
+    """,
+        (s["creator"], s["schema"], s["creator"], kind, s["grantee"], s["privilege"]),
+    ).fetchall()
+
+
+class Postgres:
+    def __init__(self, dsn, expected_system_identifier, maintenance_db="postgres"):
+        self.dsn = dsn
+        self.control = self.connect(maintenance_db)
+        try:
+            actual, version, admin = one(
+                self.control,
+                """
+                SELECT system_identifier::text,current_setting('server_version_num')::int,
+                       (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)
+                FROM pg_control_system()
+            """,
+            )
+            if (
+                actual != expected_system_identifier
+                or not (180000 <= version < 190000)
+                or not admin
+            ):
+                raise Blocked("Identidade, major PostgreSQL ou autoridade incompatível")
+            self.system_identifier = actual
+            if not one(self.control, "SELECT pg_try_advisory_lock(%s)", LOCK)[0]:
+                raise Blocked("Outra reconciliação possui o lock PostgreSQL")
+            self.initialize(self.control, stages=True)
+        except BaseException:
+            self.control.close()
+            raise
+
+    def close(self):
+        self.control.close()
+
+    def connect(self, name):
+        return psycopg.connect(
+            self.dsn,
+            dbname=name,
+            autocommit=True,
+            connect_timeout=10,
+            options="-c search_path=pg_catalog -c statement_timeout=30000 -c lock_timeout=4000",
+            application_name="postgresql-manager",
+        )
+
+    @staticmethod
+    def initialize(db, stages=False):
+        with db.transaction():
+            db.execute("CREATE SCHEMA IF NOT EXISTS manager_internal")
+            schema_safe = one(
+                db,
+                """
+                SELECT pg_get_userbyid(nspowner)=current_user AND NOT EXISTS (
+                    SELECT FROM aclexplode(nspacl) WHERE grantee<>nspowner
+                )
+                FROM pg_namespace WHERE nspname='manager_internal'
+            """,
+            )
+            if schema_safe != (True,):
+                raise Blocked("Schema do registo possui owner ou privilégios inesperados")
+            db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.effects
+                       (sha text PRIMARY KEY, oid oid, retired boolean NOT NULL DEFAULT false)""")
+            objects = ["effects"]
+            if stages:
+                db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.database_stages
+                           (sha text PRIMARY KEY, name name NOT NULL UNIQUE)""")
+                objects.append("database_stages")
+            for name in objects:
+                valid = one(
+                    db,
+                    """
+                    SELECT c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
+                        AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+                        AND pg_get_userbyid(c.relowner)=current_user
+                        AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) WHERE grantee<>c.relowner)
+                        AND NOT EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)
+                        AND NOT EXISTS (SELECT FROM pg_rewrite w WHERE w.ev_class=c.oid)
+                    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname='manager_internal' AND c.relname=%s
+                """,
+                    name,
+                )
+                if valid != (True,):
+                    raise Blocked("Registo operacional possui definição ou ACL inesperada")
+
+    def apply(
+        self,
+        sha,
+        item,
+        items,
+        *,
+        retire=False,
+        adoption=None,
+        allow_adoption=False,
+        guard=lambda: None,
+    ):
+        kind = item["kind"]
+        s = item["spec"]
+        if kind == "database":
+            return self.database(sha, s, guard, adoption, allow_adoption)
+        for dep in item["depends_on"]:
+            value = items[dep]
+            if value["kind"] not in ("database", "role"):
+                continue
+            name = value["spec"]["name"]
+            observed = (database_info if value["kind"] == "database" else role_info)(
+                self.control, name
+            )
+            expected = one(
+                self.control, "SELECT oid FROM manager_internal.effects WHERE sha=%s", dep
+            )
+            if not observed or expected != (observed[0],):
+                raise Blocked("OID de Database ou Role dependente divergiu do registo")
+        if "database" not in s or (kind == "access" and s["target"] == "database"):
+            return self.transaction(
+                self.control, sha, item, items, retire, guard, adoption, allow_adoption
+            )
+        with self.connect(s["database"]) as db:
+            if (
+                one(db, "SELECT system_identifier::text FROM pg_control_system()")[0]
+                != self.system_identifier
+            ):
+                raise Blocked("A ligação para a base resolveu outra instância")
+            self.initialize(db)
+            return self.transaction(db, sha, item, items, retire, guard, adoption, allow_adoption)
+
+    def database(self, sha, s, guard, adoption, allow_adoption):
+        db = self.control
+        name = s["name"]
+        current = database_info(db, name)
+        recorded = one(db, "SELECT oid FROM manager_internal.effects WHERE sha=%s", sha)
+        if recorded:
+            expected = (recorded[0], True, True, s["connection_limit"], True, "UTF8")
+            if current != expected:
+                raise Drift("POST Database divergiu do OID, owner, ACL ou configuração")
+            return False, recorded[0]
+        if current:
+            expected_shape = (True, True, s["connection_limit"], True, "UTF8")
+            if current[1:] != expected_shape:
+                raise Drift("PRE Database preexistente diverge do contrato")
+            with db.transaction():
+                if database_info(db, name) != current:
+                    raise Drift("POST Database mudou durante adoção")
+                return self.record_adoption(db, sha, current[0], adoption, guard, allow_adoption)
+        if adoption is not None:
+            raise Drift("PRE Database de adoção está ausente")
+        row = one(db, "SELECT name FROM manager_internal.database_stages WHERE sha=%s", sha)
+        if not row:
+            stage = "manager_stage_" + uuid.uuid4().hex
+            db.execute("INSERT INTO manager_internal.database_stages VALUES (%s,%s)", (sha, stage))
+        else:
+            stage = row[0]
+        guard()
+        state = database_info(db, stage)
+        if not state:
+            command(
+                db,
+                "CREATE DATABASE {} TEMPLATE template0 ENCODING 'UTF8' ALLOW_CONNECTIONS false CONNECTION LIMIT {}",
+                ident(stage),
+                sql.Literal(s["connection_limit"]),
+            )
+            state = database_info(db, stage)
+        if state[1:4] != (True, False, s["connection_limit"]) or state[5] != "UTF8":
+            raise Drift("PRE Database staging inesperada")
+        with db.transaction():
+            guard()
+            command(db, "REVOKE ALL ON DATABASE {} FROM PUBLIC", ident(stage))
+            command(db, "ALTER DATABASE {} RENAME TO {}", ident(stage), ident(name))
+            command(db, "ALTER DATABASE {} ALLOW_CONNECTIONS true", ident(name))
+            observation = database_info(db, name)
+            if observation != (state[0], True, True, s["connection_limit"], True, "UTF8"):
+                raise Drift("POST Database falhou")
+            db.execute(
+                "INSERT INTO manager_internal.effects (sha,oid) VALUES (%s,%s)",
+                (sha, observation[0]),
+            )
+            db.execute("DELETE FROM manager_internal.database_stages WHERE sha=%s", (sha,))
+        return True, observation[0]
+
+    def record_adoption(self, db, sha, oid, adoption, guard, allow_adoption):
+        if adoption is None or adoption != adoption_fingerprint(self.system_identifier, sha, oid):
+            raise Drift("PRE recurso preexistente sem fingerprint de adoção autorizado")
+        if not allow_adoption:
+            raise Blocked("Adoção exige opt-in operacional explícito")
+        guard()
+        db.execute("INSERT INTO manager_internal.effects (sha,oid) VALUES (%s,%s)", (sha, oid))
+        return True, oid
+
+    def transaction(self, db, sha, item, items, retire, guard, adoption, allow_adoption):
+        failure = None
+        with db.transaction():
+            current = one(db, "SELECT oid,retired FROM manager_internal.effects WHERE sha=%s", sha)
+            if not current and retire:
+                # A revogação/expiração de algo nunca aplicado não toca em ACL externas.
+                return False, None
+            before, ok = observe(db, item, items, retired=False)
+            oid = current[0] if current else before
+            if retire:
+                if before != oid:
+                    raise Drift("PRE revogação: o objeto original foi substituído")
+                guard()
+                mutate(db, item, retire=True)
+                _, removed = observe(db, item, items, retired=True)
+                db.execute("UPDATE manager_internal.effects SET retired=true WHERE sha=%s", (sha,))
+                if not removed:
+                    failure = "POST revogação: persiste outro caminho de acesso ou sessão"
+            elif current:
+                if current[1] or not ok or oid != before:
+                    raise Drift("POST: identidade ou estado efetivo divergiu")
+            else:
+                if adoption is not None:
+                    if not ok or before is None:
+                        raise Drift("PRE/POST: recurso de adoção ausente ou diferente")
+                    return self.record_adoption(db, sha, before, adoption, guard, allow_adoption)
+                if before is not None and item["kind"] not in (
+                    "access",
+                    "default_privileges",
+                    "membership",
+                ):
+                    raise Drift("PRE recurso preexistente sem decisão de adoção")
+                if item["kind"] in ("access", "default_privileges", "membership"):
+                    _, absent = observe(db, item, items, retired=True, pre=True)
+                    if not absent:
+                        raise Drift("PRE grant direto preexistente sem autoridade")
+                guard()
+                mutate(db, item, retire=False)
+                oid, ok = observe(db, item, items, retired=False)
+                if not ok:
+                    raise Drift("POST após DDL/DCL falhou")
+                db.execute(
+                    "INSERT INTO manager_internal.effects (sha,oid) VALUES (%s,%s)", (sha, oid)
+                )
+        if failure:
+            raise Drift(failure)
+        return (not current or (retire and not current[1])), oid
+
+
+def observe(db, item, items, retired, pre=False):
+    s = item["spec"]
+    kind = item["kind"]
+    if kind == "role":
+        row = role_info(db, s["name"])
+        if not row:
+            return None, False
+        memberships = db.execute(
+            """
+            SELECT pg_get_userbyid(roleid), admin_option, inherit_option, set_option
+            FROM pg_auth_members WHERE member=%s
+        """,
+            (row[0],),
+        ).fetchall()
+        authorized = {
+            other["spec"]["group"]
+            for other in items.values()
+            if other["kind"] == "membership" and other["spec"]["member"] == s["name"]
+        }
+        flags = row[1:] == (s["login"], True, False, False, False, False, False, -1, None)
+        edges = all(
+            group in authorized and (admin, inherit, set_) == (False, True, False)
+            for group, admin, inherit, set_ in memberships
+        )
+        return row[0], flags and edges
+    if kind == "schema":
+        row = schema_info(db, s["schema"])
+        return (row[0], row[1:] == (True, True)) if row else (None, False)
+    if kind == "membership":
+        row = membership(db, s)
+        if retired:
+            effective = one(db, "SELECT pg_has_role(%s,%s,'MEMBER')", s["member"], s["group"])[0]
+            return None, not row and (pre or not effective)
+        effective = one(db, "SELECT pg_has_role(%s,%s,'USAGE')", s["member"], s["group"])[0]
+        return None, row == [(False, True, False, True)] and effective
+    if kind == "access":
+        oid, rows, effective = access_state(db, s)
+        if retired:
+            sessions = (
+                s["privilege"] == "CONNECT"
+                and one(
+                    db,
+                    """
+                SELECT EXISTS(SELECT FROM pg_stat_activity
+                              WHERE datname=%s AND usename=%s AND backend_type='client backend')
+            """,
+                    s["database"],
+                    s["grantee"],
+                )[0]
+            )
+            if s["privilege"] == "CONNECT" and not pre:
+                effective = (
+                    effective
+                    or one(
+                        db,
+                        """
+                    SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=%s
+                        AND backend_type='client backend'
+                        AND usesysid IS NOT NULL AND pg_has_role(usesysid,%s,'USAGE'))
+                """,
+                        s["database"],
+                        s["grantee"],
+                    )[0]
+                )
+            return oid, not rows and (pre or not (effective or sessions))
+        return oid, rows == [(False, True)] and effective
+    if kind == "default_privileges":
+        rows = defaults(db, s)
+        return None, not rows if retired else rows == [(False, True)]
+    if kind == "extension":
+        row = one(
+            db,
+            """
+            SELECT e.oid,e.extversion,n.nspname,r.rolname=current_user
+            FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
+            JOIN pg_roles r ON r.oid=e.extowner WHERE e.extname=%s
+        """,
+            s["name"],
+        )
+        return (row[0], row[1:] == (s["version"], s["schema"], True)) if row else (None, False)
+    if kind == "migration":
+        row = relation(db, s, s["table"])
+        if row is None or row[1:] != ("r", True, "p", False, False, False):
+            raise Blocked("Tabela de migração ausente ou fora da autoridade")
+        existing = next((col for col in columns(db, row[0]) if col[0] == s["column"]["name"]), None)
+        return (row[0], existing == expected_column(s["column"])) if existing else (None, False)
+    row = relation(db, s, s["name"])
+    if row is None:
+        return None, False
+    if kind == "index":
+        shape = one(
+            db,
+            """
+            SELECT t.relname, i.indisunique, i.indisvalid AND i.indisready AND i.indislive,
+                   a.amname, i.indpred IS NULL AND i.indexprs IS NULL, i.indnatts=i.indnkeyatts,
+                   ARRAY(SELECT attname FROM unnest(i.indkey) WITH ORDINALITY AS k(num,ord)
+                         JOIN pg_attribute ON attrelid=t.oid AND attnum=k.num ORDER BY k.ord),
+                   i.indisprimary OR i.indisexclusion OR i.indnullsnotdistinct,
+                   (SELECT bool_and(opt=0) FROM unnest(i.indoption) opt)
+            FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid
+                JOIN pg_am a ON a.oid=x.relam JOIN pg_class t ON t.oid=i.indrelid
+            WHERE i.indexrelid=%s
+        """,
+            row[0],
+        )
+        return row[0], row[1:] == ("i", True, "p", False, False, False) and shape == (
+            s["table"],
+            s["unique"],
+            True,
+            "btree",
+            True,
+            True,
+            s["columns"],
+            False,
+            True,
+        )
+    added = {}
+    for sha, other in items.items():
+        spec = other["spec"]
+        if other["kind"] != "migration" or resource_key(other)[1:4] != (
+            s["database"],
+            s["schema"],
+            s["name"],
+        ):
+            continue
+        if one(db, "SELECT oid FROM manager_internal.effects WHERE sha=%s", sha) == (row[0],):
+            added[spec["column"]["name"]] = expected_column(spec["column"])
+    observed = columns(db, row[0])
+    base = [expected_column(col) for col in s["columns"]]
+    return row[0], (
+        row[1:] == ("r", True, "p", False, False, False)
+        and observed[: len(base)] == base
+        and {col[0]: col for col in observed[len(base) :]} == added
+    )
+
+
+def column_sql(column):
+    kind = fixed(
+        column["type"],
+        (
+            "smallint",
+            "integer",
+            "bigint",
+            "text",
+            "boolean",
+            "numeric",
+            "date",
+            "timestamptz",
+            "uuid",
+            "jsonb",
+        ),
+    )
+    nullability = sql.SQL("") if column["nullable"] else sql.SQL(" NOT NULL")
+    return sql.SQL("{} {}{}").format(ident(column["name"]), kind, nullability)
+
+
+def mutate(db, item, retire):
+    kind = item["kind"]
+    s = item["spec"]
+    match kind:
+        case "role":
+            command(
+                db,
+                "CREATE ROLE {} {} INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
+                ident(s["name"]),
+                sql.SQL("LOGIN" if s["login"] else "NOLOGIN"),
+            )
+        case "schema":
+            command(db, "CREATE SCHEMA {}", ident(s["schema"]))
+        case "membership":
+            template = (
+                "REVOKE {} FROM {} RESTRICT"
+                if retire
+                else "GRANT {} TO {} WITH ADMIN FALSE, INHERIT TRUE, SET FALSE"
+            )
+            command(db, template, ident(s["group"]), ident(s["member"]))
+        case "access" | "default_privileges":
+            privilege = fixed(
+                s["privilege"],
+                (
+                    "CONNECT",
+                    "TEMPORARY",
+                    "USAGE",
+                    "CREATE",
+                    "SELECT",
+                    "INSERT",
+                    "UPDATE",
+                    "DELETE",
+                    "REFERENCES",
+                ),
+            )
+            tail = sql.SQL("FROM {} RESTRICT" if retire else "TO {}").format(ident(s["grantee"]))
+            action = sql.SQL("REVOKE" if retire else "GRANT")
+            if kind == "access":
+                target = fixed(s["target"], ("database", "schema", "table", "sequence"))
+                obj = {
+                    "database": lambda: ident(s["database"]),
+                    "schema": lambda: ident(s["schema"]),
+                    "table": lambda: ident(s["schema"], s["name"]),
+                    "sequence": lambda: ident(s["schema"], s["name"]),
+                }
+                command(
+                    db, "{} {} ON {} {} {}", action, privilege, target, obj[s["target"]](), tail
+                )
+            else:
+                command(
+                    db,
+                    "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} {} {} ON {} {}",
+                    ident(s["creator"]),
+                    ident(s["schema"]),
+                    action,
+                    privilege,
+                    fixed(s["object_type"], ("tables", "sequences")),
+                    tail,
+                )
+        case "table":
+            command(
+                db,
+                "CREATE TABLE {} ({})",
+                ident(s["schema"], s["name"]),
+                sql.SQL(", ").join(map(column_sql, s["columns"])),
+            )
+        case "index":
+            command(
+                db,
+                "CREATE {} INDEX {} ON {} USING btree ({})",
+                sql.SQL("UNIQUE" if s["unique"] else ""),
+                ident(s["name"]),
+                ident(s["schema"], s["table"]),
+                sql.SQL(", ").join(map(ident, s["columns"])),
+            )
+        case "extension":
+            command(
+                db,
+                "CREATE EXTENSION {} WITH SCHEMA {} VERSION {}",
+                ident(s["name"]),
+                ident(s["schema"]),
+                sql.Literal(s["version"]),
+            )
+        case "migration":
+            command(
+                db,
+                "ALTER TABLE {} ADD COLUMN {}",
+                ident(s["schema"], s["table"]),
+                column_sql(s["column"]),
+            )

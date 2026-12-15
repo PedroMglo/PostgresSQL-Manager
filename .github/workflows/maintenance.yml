@@ -1,0 +1,32 @@
+name: PostgreSQL maintenance
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        required: true
+        options: [health, inventory, security-check, maintenance-check, backup-status, backup, restore-test]
+permissions:
+  contents: read
+concurrency:
+  group: postgresql-operational-writer
+  cancel-in-progress: false
+jobs:
+  maintenance:
+    if: github.ref == 'refs/heads/main' && vars.POSTGRES_MAINTENANCE_ENABLED == 'true'
+    runs-on: [self-hosted, linux, postgresql-manager]
+    environment: postgresql
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run existing native PostgreSQL operations
+        run: |
+          umask 077
+          "$PGMANAGER_PYTHON" -m scripts.pgmanager verify-main
+          test -d "$POSTGRES_OPS_STATE"
+          python3 scripts/postgresctl.py "$OPERATION" --json > "$POSTGRES_OPS_STATE/maintenance-last.private.json"
+        env:
+          OPERATION: ${{ inputs.operation }}
+          GH_TOKEN: ${{ github.token }}

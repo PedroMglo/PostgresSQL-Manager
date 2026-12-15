@@ -1,0 +1,5 @@
+* @PedroMglo
+# Pedidos e decisões exigem revisão pela regra de main; a decisão é atribuída
+# ao administrador que efetuou o merge.
+/requests/
+/decisions/

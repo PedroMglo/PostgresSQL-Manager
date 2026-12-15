@@ -1,0 +1,53 @@
+# Contratos v1
+
+Os schemas JSON Schema 2020-12 estão em [contracts/v1](../contracts/v1).
+Há [exemplos válidos](../examples/valid), [inválidos](../examples/invalid) e um
+[grafo completo sintético](../examples/fixture.json). A fixture fica fora
+da descoberta de pedidos.
+
+Todos os pedidos têm version 1, kind, id, project, operation, depends_on e spec.
+O projeto tem 2–20 letras ASCII minúsculas ou dígitos, começando por letra.
+Identificadores SQL têm até 63 caracteres ASCII, começam por letra minúscula e
+aceitam letras minúsculas, dígitos e underscore. Databases e roles têm o prefixo
+`<project>__`. depends_on enumera hashes completos de decisões aprovadas do mesmo
+projeto. A validação combina JSON Schema com regras semânticas.
+
+| Kind / operação | Campos spec | Dependências diretas mínimas e política |
+| --- | --- | --- |
+| database / create | name, connection_limit inteiro 1–500 | Cluster autorizado. UTF-8, owner executor, sem ACL de PUBLIC. |
+| schema / create | database, schema, purpose | Database. Purpose managed, consumer ou extension. Owner executor. |
+| role / create | name, login booleano | Identidade com INHERIT, sem privilégios de administração e sem password inicial. |
+| membership / grant | group, member | Dois contratos Role. Grupo NOLOGIN, membro LOGIN, INHERIT TRUE, SET FALSE, ADMIN FALSE. |
+| access / grant | target, database, grantee, privilege e schema/name conforme o alvo | Database, schema e role aplicáveis. CREATE apenas em schema consumer. Access a Table managed exige também Table. Table/Sequence do consumidor usa o objeto nativo existente. |
+| default_privileges / grant | database, schema, creator, grantee, object_type, privilege | Database, schema consumer e duas roles. Afeta objetos futuros criados como creator. |
+| table / create | database, schema, name, columns | Database e schema managed. Até 32 colunas distintas com name, type, nullable. |
+| index / create | database, schema, table, name, columns, unique booleano | Database, schema managed e Table. B-tree de até oito colunas distintas declaradas. |
+| extension / create | database, schema, name, version | Database e schema extension. hstore, pg_trgm ou vector. A versão exata tem de existir no servidor. |
+| migration / add_column | database, schema, table, column | Database, schema managed e Table. Coluna nova nullable, sem default ou SQL livre. |
+
+Access admite CONNECT/TEMPORARY em Database, USAGE/CREATE em Schema,
+SELECT/INSERT/UPDATE/DELETE/REFERENCES em Table e USAGE/SELECT/UPDATE em Sequence.
+Default Privileges admite o conjunto correspondente a Table ou Sequence. Tipos
+de coluna fixos incluem smallint, integer, bigint, text, boolean, numeric, date,
+timestamptz, uuid e jsonb.
+
+Grants admitem expires_at UTC ISO 8601 com sufixo Z. A decisão revoke copia
+a aprovação imutável à exceção da ação. Um grant retirado mantém a identidade
+no histórico. A v1 recusa contratos concorrentes sobre a mesma combinação física,
+incluindo reemissão após expiração. Reemissão e alteração de autorização existente
+exigem uma regra versionada de substituição.
+
+A revogação de Default Privileges retira o template. Reveja as ACLs já
+materializadas antes de considerar retirada integral. Um CONNECT revogado afeta
+ligações novas. Sessões já abertas mantêm o pedido em Drift até terminarem.
+
+Schemas consumer permitem a dlt, dbt e outros consumidores gerir objetos com
+as próprias roles e privilégios autorizados. Schemas managed acolhem os objetos
+administrativos declarados. O catálogo v1 é aditivo para recursos duráveis.
+Operações destrutivas, upgrades de extensão e migrações complexas exigem
+um procedimento especializado e revisão administrativa separada.
+
+A decisão adopt vincula um recurso durável já existente ao fingerprint obtido
+num shadow autorizado. Aplica-se a Database, Schema, Role, Table, Index e
+Extension. A decisão é um ficheiro separado, precisa da aprovação original
+exata e de merge protegido. O opt-in para registar a adoção é operacional.

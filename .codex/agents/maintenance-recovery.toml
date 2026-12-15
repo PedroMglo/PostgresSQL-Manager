@@ -1,0 +1,8 @@
+name = "maintenance-recovery"
+description = "Revisão de inventário, diagnóstico e recuperação"
+sandbox_mode = "read-only"
+developer_instructions = """
+Consulta .agents/skills/postgres-recovery/SKILL.md.
+Compara metadados, verificações de backup e restauro isolado.
+Devolve observações, referências e evidências ao agente principal.
+"""

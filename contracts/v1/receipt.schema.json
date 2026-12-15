@@ -1,0 +1,101 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "project",
+    "instance",
+    "request_sha256",
+    "manager_commit",
+    "decision_commit",
+    "decision_pr",
+    "issue",
+    "status",
+    "pre",
+    "post",
+    "verified_at",
+    "resource",
+    "run"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "project": {
+      "$ref": "common.schema.json#/$defs/project"
+    },
+    "instance": {
+      "$ref": "common.schema.json#/$defs/name"
+    },
+    "request_sha256": {
+      "$ref": "common.schema.json#/$defs/digest"
+    },
+    "manager_commit": {
+      "$ref": "common.schema.json#/$defs/commit"
+    },
+    "decision_commit": {
+      "$ref": "common.schema.json#/$defs/commit"
+    },
+    "decision_pr": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "status": {
+      "const": "VERIFIED"
+    },
+    "pre": {
+      "const": "PASS"
+    },
+    "post": {
+      "const": "PASS"
+    },
+    "verified_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "expires_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
+        "database": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
+        "schema": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
+        "name": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
+        "target": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
+        "grantee": {
+          "$ref": "common.schema.json#/$defs/name"
+        },
+        "privilege": {
+          "type": "string",
+          "pattern": "^[A-Z]+(?![\\s\\S])"
+        }
+      }
+    },
+    "run": {
+      "type": "string",
+      "pattern": "^[0-9]+(?![\\s\\S])"
+    },
+    "adoption_commit": {
+      "$ref": "common.schema.json#/$defs/commit"
+    }
+  }
+}

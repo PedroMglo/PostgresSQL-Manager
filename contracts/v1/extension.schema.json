@@ -1,0 +1,75 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "kind",
+    "id",
+    "project",
+    "operation",
+    "depends_on",
+    "spec"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "kind": {
+      "const": "extension"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+    },
+    "project": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
+    },
+    "operation": {
+      "const": "create"
+    },
+    "depends_on": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+      },
+      "uniqueItems": true,
+      "minItems": 0,
+      "maxItems": 64
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "database",
+        "schema",
+        "name",
+        "version"
+      ],
+      "properties": {
+        "database": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+        },
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+        },
+        "name": {
+          "enum": [
+            "hstore",
+            "pg_trgm",
+            "vector"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+(?:\\.[0-9]+){1,2}(?![\\s\\S])"
+        }
+      }
+    }
+  },
+  "title": "extension",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

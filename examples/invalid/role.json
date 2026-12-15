@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "role",
+  "id": "writer",
+  "project": "demo",
+  "operation": "create",
+  "depends_on": [],
+  "spec": {
+    "name": "demo__writer",
+    "login": true,
+    "sql": "SELECT 1"
+  }
+}

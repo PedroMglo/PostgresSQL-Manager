@@ -1,0 +1,416 @@
+import copy
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from manager_fixture import fixture
+
+from scripts.pgmanager import github
+from scripts.pgmanager.contracts import (
+    KINDS,
+    ROOT,
+    Invalid,
+    canonical,
+    digest,
+    load,
+    plan,
+    read,
+    request,
+)
+from scripts.pgmanager.git_state import (
+    decision_path,
+    prove_merge,
+    validate_decision,
+    verify_decision_graph,
+)
+from scripts.pgmanager.receipts import payload, sign, verify
+from scripts.pgmanager.reconcile import reconcile
+
+
+class Contracts(unittest.TestCase):
+    def setUp(self):
+        self.items = fixture(digest)
+
+    def test_examples_all_ten_types_and_plan(self):
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    request(read(ROOT / "examples/valid" / f"{kind}.json"))["kind"], kind
+                )
+                with self.assertRaises(Invalid):
+                    request(read(ROOT / "examples/invalid" / f"{kind}.json"))
+        by_sha = {digest(item): item for item in self.items.values()}
+        ordered = plan(by_sha)
+        for sha, item in by_sha.items():
+            self.assertTrue(
+                all(ordered.index(dep) < ordered.index(sha) for dep in item["depends_on"])
+            )
+
+    def test_strict_json(self):
+        for raw in (b'{"version":1,"version":2}', b'{"value":NaN}', b"[" * 70000):
+            with self.assertRaises(Invalid):
+                load(raw)
+        self.assertEqual(digest({"b": 1, "a": 2}), digest({"a": 2, "b": 1}))
+
+    def test_scope_and_dependency_errors(self):
+        for key, update in [
+            ("writer_connect", {"grantee": "other__writer"}),
+            ("writer_connect", {"privilege": "ALL"}),
+            ("writer", {"name": "demo__bad;ddl"}),
+            ("future_tables", {"privilege": "USAGE"}),
+            ("event_note", {"column": {"name": "x", "type": "text", "nullable": False}}),
+        ]:
+            with self.subTest(key=key, update=update), self.assertRaises(Invalid):
+                item = self.items[key]
+                request(item | {"spec": item["spec"] | update})
+        for key, update in [
+            ("writer_connect", {"depends_on": [digest(self.items["other_user"])]}),
+            ("event_note", {"depends_on": []}),
+            (
+                "events_unique",
+                {"spec": self.items["events_unique"]["spec"] | {"columns": ["note"]}},
+            ),
+        ]:
+            with self.subTest(key=key), self.assertRaises(Invalid):
+                items = self.items | {key: self.items[key] | update}
+                plan({digest(item): item for item in items.values()})
+
+    def test_conflicting_physical_identity(self):
+        role = self.items["writer"] | {"id": "second"}
+        items = [*self.items.values(), role]
+        with self.assertRaises(Invalid):
+            plan({digest(item): item for item in items})
+
+
+class Authorization(unittest.TestCase):
+    def setUp(self):
+        self.policy = {
+            "repository": "example/manager",
+            "projects": {
+                "demo": {"repository": "example/demo", "branch": "main"},
+            },
+            "administrators": ["admin"],
+        }
+        self.value = fixture(digest)["writer_connect"]
+        self.sha = digest(self.value)
+        self.source = {
+            "repository": "example/demo",
+            "commit": "a" * 40,
+            "path": "requests/demo/writer_connect.json",
+        }
+        self.grant = {
+            "version": 1,
+            "action": "approve",
+            "request_sha256": self.sha,
+            "issue": 14,
+            "source": self.source,
+            "request": self.value,
+        }
+        self.issue = {
+            "number": 14,
+            "user": {"login": github.BOT},
+            "body": github.issue_body(self.sha, self.value, self.source),
+            "labels": [],
+            "state": "open",
+        }
+
+    def test_approval_scope(self):
+        self.assertEqual(validate_decision(self.grant, self.policy), self.grant)
+        for update in (
+            {"request_sha256": "b" * 64},
+            {"source": self.source | {"repository": "wrong/demo"}},
+        ):
+            with self.assertRaises(Invalid):
+                validate_decision(self.grant | update, self.policy)
+        with self.assertRaises(Invalid):
+            verify_decision_graph({decision_path(self.grant): self.grant})
+        with self.assertRaises(Invalid):
+            verify_decision_graph({"revoke": self.grant | {"action": "revoke"}})
+
+    def test_ticket_and_protected_main(self):
+        github.assert_ticket(self.issue, self.grant)
+        with self.assertRaises(Invalid):
+            github.assert_ticket(self.issue | {"user": {"login": "admin"}}, self.grant)
+
+        class API:
+            def get(self, path):
+                if path.endswith("/branches/main") and "/rules/" not in path:
+                    return {"protected": True, "commit": {"sha": "a" * 40}}
+                return [
+                    {
+                        "type": "pull_request",
+                        "parameters": {
+                            "required_approving_review_count": 1,
+                            "dismiss_stale_reviews_on_push": True,
+                            "require_code_owner_review": True,
+                        },
+                    },
+                    {
+                        "type": "required_status_checks",
+                        "parameters": {
+                            "strict_required_status_checks_policy": True,
+                            "required_status_checks": [
+                                {"context": name, "integration_id": 15368}
+                                for name in ("approval", "quality", "secrets")
+                            ],
+                        },
+                    },
+                    {"type": "deletion"},
+                    {"type": "non_fast_forward"},
+                ]
+
+        github.main_protection(API(), "example/manager", "a" * 40)
+        with self.assertRaises(github.GitHubError):
+            github.main_protection(API(), "example/manager", "b" * 40)
+
+    def test_provenance_matches_merge_commit_and_actual_admin(self):
+        value = self.grant
+        path = decision_path(value)
+        commit = "b" * 40
+        base = "c" * 40
+        outputs = [canonical(value), commit.encode(), base.encode(), f"A\t{path}\n".encode()]
+
+        class API:
+            def __init__(self, permission, actual_sha):
+                self.role = permission
+                self.actual_sha = actual_sha
+
+            def pages(self, path):
+                if path.endswith("/statuses"):
+                    return [
+                        {
+                            "id": 1,
+                            "context": "approval",
+                            "created_at": "2030-01-01",
+                            "state": "success",
+                            "creator": {"login": github.BOT},
+                            "target_url": "https://github.com/example/manager/actions/runs/234",
+                        }
+                    ]
+                if path.endswith("/reviews"):
+                    return [
+                        {
+                            "user": {"login": "reviewer"},
+                            "state": "APPROVED",
+                            "commit_id": "d" * 40,
+                            "submitted_at": "2030-01-01",
+                        }
+                    ]
+                return [{"number": 15}]
+
+            def get(self, path):
+                if "/actions/runs/" in path:
+                    return {
+                        "event": "pull_request_target",
+                        "path": ".github/workflows/approval.yml",
+                        "conclusion": "success",
+                        "created_at": "2030-01-01",
+                    }
+                return {
+                    "merged": True,
+                    "merged_at": "2030-01-02",
+                    "number": 15,
+                    "head": {"sha": "d" * 40},
+                    "user": {"login": "author"},
+                    "merge_commit_sha": self.actual_sha,
+                    "merged_by": {"login": "admin"},
+                    "base": {"ref": "main", "repo": {"full_name": "example/manager"}},
+                }
+
+            def permission(self, repo, actor):
+                return self.role
+
+        with patch("scripts.pgmanager.git_state.git", side_effect=outputs):
+            proof = prove_merge(API("admin", commit), path, value, self.policy, commit)
+            self.assertEqual(proof["merge_commit"], commit)
+            self.assertEqual(proof["pr"], 15)
+        for permission, actual in [("write", commit), ("admin", base)]:
+            with (
+                patch("scripts.pgmanager.git_state.git", side_effect=outputs),
+                self.assertRaises(Invalid),
+            ):
+                prove_merge(API(permission, actual), path, value, self.policy, commit)
+
+    def test_comment_must_be_unedited_and_scope_exact(self):
+        comment = {
+            "body": f"/approve {self.sha}",
+            "user": {"login": "admin", "type": "User"},
+            "created_at": "2030-01-01",
+            "updated_at": "2030-01-01",
+        }
+
+        class API:
+            def __init__(self, comments):
+                self.comments = comments
+
+            def pages(self, path):
+                return self.comments
+
+            def permission(self, repo, actor):
+                return "admin"
+
+        untrusted = [
+            comment | {"updated_at": "2030-01-02"},
+            comment | {"body": f"/approve {'b' * 64}"},
+            comment | {"user": {"login": "contributor", "type": "User"}},
+        ]
+        self.assertIsNone(
+            github.trusted_command(
+                API(untrusted), "example/manager", self.policy, self.issue, self.sha
+            )
+        )
+        self.assertEqual(
+            github.trusted_command(
+                API([comment, *untrusted]), "example/manager", self.policy, self.issue, self.sha
+            ),
+            "approve",
+        )
+
+    def test_adoption_is_for_durable_approved_identity(self):
+        item = fixture(digest)["data"]
+        sha = digest(item)
+        approval = self.grant | {
+            "request": item,
+            "request_sha256": sha,
+            "source": self.source | {"path": "requests/demo/data.json"},
+        }
+        adoption = approval | {"action": "adopt", "adoption_sha256": "f" * 64}
+        validate_decision(adoption, self.policy)
+        verify_decision_graph({"approve": approval, "adopt": adoption})
+        with self.assertRaises(Invalid):
+            verify_decision_graph({"approve": approval, "adopt": adoption | {"issue": 90}})
+        with self.assertRaises(Invalid):
+            validate_decision(
+                self.grant | {"action": "adopt", "adoption_sha256": "f" * 64}, self.policy
+            )
+
+    def test_only_signed_effective_receipt_closes_issue(self):
+        writes = []
+        issue = self.issue
+
+        class API:
+            def get(self, path):
+                return issue
+
+            def pages(self, path):
+                return []
+
+            def send(self, method, path, body):
+                writes.append((method, path, body))
+                return issue | body
+
+        github.report(
+            API(), self.policy, self.grant, {"status": "DRIFT", "pre": "PASS", "post": "MISMATCH"}
+        )
+        self.assertFalse(any(body.get("state") == "closed" for _, _, body in writes))
+        github.report(
+            API(), self.policy, self.grant, {"status": "VERIFIED", "pre": "PASS", "post": "PASS"}
+        )
+        self.assertFalse(any(body.get("state") == "closed" for _, _, body in writes))
+
+    def test_receipt_signature_binding_and_freshness(self):
+        now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        policy = {"instance": "fixture"}
+        snapshot = "b" * 40
+        value = payload(
+            self.sha,
+            self.grant | {"merge_commit": snapshot, "pr": 20},
+            {"pre": "PASS", "post": "PASS"},
+            policy,
+            snapshot,
+            "1",
+            now,
+        )
+        with tempfile.TemporaryDirectory() as area:
+            key, pub = Path(area) / "key", Path(area) / "pub"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", pub], check=True)
+            envelope = sign(key, value)
+            binding = {
+                "version": 1,
+                "project": "demo",
+                "instance": "fixture",
+                "request_sha256": self.sha,
+                "receipt_sha256": digest(envelope),
+                "resource": {
+                    "database": "demo__data",
+                    "role": "demo__writer",
+                    "credential_ref": "opaque",
+                },
+            }
+            self.assertEqual(verify(envelope, pub, binding, snapshot, now=now), value)
+            altered = copy.deepcopy(envelope)
+            altered["payload"]["issue"] += 1
+            with self.assertRaises(Invalid):
+                verify(
+                    altered, pub, binding | {"receipt_sha256": digest(altered)}, snapshot, now=now
+                )
+            with self.assertRaises(Invalid):
+                verify(envelope, pub, binding, snapshot, now=now.replace(hour=3))
+            with self.assertRaises(Invalid):
+                verify(envelope, pub, binding | {"instance": "other"}, snapshot, now=now)
+
+    def test_connect_receipt_expires_with_a_transitive_dependency(self):
+        now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        deadline = now + timedelta(minutes=10)
+        expiry = deadline.isoformat().replace("+00:00", "Z")
+        items = fixture(digest)
+        member = items["reader_member"] | {"expires_at": expiry}
+        prerequisite = items["reader_connect"] | {
+            "depends_on": [*items["reader_connect"]["depends_on"], digest(member)]
+        }
+        connection = self.value | {"depends_on": [*self.value["depends_on"], digest(prerequisite)]}
+        sha = digest(connection)
+        snapshot = "b" * 40
+        approvals = {
+            digest(item): {"request": item, "merge_commit": snapshot, "pr": 20, "issue": 14}
+            for item in (
+                items["data"],
+                items["writer"],
+                items["reader"],
+                items["readers"],
+                member,
+                prerequisite,
+                connection,
+            )
+        }
+        postgres = Mock()
+        postgres.apply.return_value = (False, None)
+        states = reconcile(postgres, approvals, {}, lambda: None, now=now)
+        self.assertEqual(states[sha]["status"], "VERIFIED")
+        self.assertNotIn("expires_at", states[digest(items["writer"])])
+        policy = {"instance": "fixture"}
+        proof = payload(sha, approvals[sha], states[sha], policy, snapshot, "1", now)
+        self.assertEqual(proof["expires_at"], expiry)
+        with self.assertRaises(Invalid):
+            payload(sha, approvals[sha], states[sha], policy, snapshot, "1", deadline)
+
+        with tempfile.TemporaryDirectory() as area:
+            key, pub = Path(area) / "key", Path(area) / "pub"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-out", pub], check=True)
+            envelope = sign(key, proof)
+            binding = {
+                "version": 1,
+                "project": "demo",
+                "instance": "fixture",
+                "request_sha256": sha,
+                "receipt_sha256": digest(envelope),
+                "resource": {
+                    "database": "demo__data",
+                    "role": "demo__writer",
+                    "credential_ref": "opaque",
+                },
+            }
+            self.assertEqual(
+                verify(envelope, pub, binding, snapshot, now=deadline - timedelta(seconds=1)), proof
+            )
+            with self.assertRaises(Invalid):
+                verify(envelope, pub, binding, snapshot, now=deadline)
+
+
+if __name__ == "__main__":
+    unittest.main()

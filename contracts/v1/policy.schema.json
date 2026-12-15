@@ -1,0 +1,59 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "repository",
+    "instance",
+    "administrators",
+    "projects"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+(?![\\s\\S])"
+    },
+    "instance": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+    },
+    "administrators": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9-]{1,39}(?![\\s\\S])"
+      },
+      "uniqueItems": true,
+      "minItems": 1,
+      "maxItems": 20
+    },
+    "projects": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9]{1,19}(?![\\s\\S])"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "repository",
+          "branch"
+        ],
+        "properties": {
+          "repository": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+(?![\\s\\S])"
+          },
+          "branch": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_/-]{0,99}(?![\\s\\S])"
+          }
+        }
+      }
+    }
+  }
+}

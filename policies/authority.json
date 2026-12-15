@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "repository": "PedroMglo/PostgresSQL-Manager",
+  "instance": "postgresql",
+  "administrators": ["PedroMglo"],
+  "projects": {}
+}

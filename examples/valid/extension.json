@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "kind": "extension",
+  "id": "hstore",
+  "project": "demo",
+  "operation": "create",
+  "depends_on": [
+    "4586a2bfa7b8ac610f6fb4608a8f8ea5059e9577a6591834d19d1b46ee60ba57",
+    "8f52ca862ed515547fb238eec650c670b21175f91698cbd4a888f66449b0731c"
+  ],
+  "spec": {
+    "database": "demo__data",
+    "schema": "extensions",
+    "name": "hstore",
+    "version": "1.8"
+  }
+}
