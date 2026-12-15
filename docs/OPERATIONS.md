@@ -79,6 +79,13 @@ escrita dlt/dbt e de leitura. As aplicações dlt e dbt não são dependências 
 
 ## Retirar privilégios e recuperar uma falha
 
+Um PR de decisão integrado autoriza o contrato. Aguarde o recibo assinado do
+executor para confirmar o estado físico. Para um consumidor Airflow, compare o
+SHA desejado com a revisão efetiva e confirme o teste da Connection no worker
+do mesmo ambiente. Um rollout bloqueado pode deixar a autorização aberta à
+espera dessa prova. Uma revisão substituta conserva o histórico da anterior até
+à verificação efetiva dos recursos que a substituem.
+
 Confirme PRE/POST no issue. Dependências em falta bloqueiam a parte do grafo
 afetada. Uma falha SQL transacional faz rollback da unidade e os demais pedidos
 continuam. Um staging de base pode sobreviver com ligações desativadas. Volte
