@@ -11,6 +11,9 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
    quality e secrets e a regra nativa de assinaturas verificadas. O check
    approval usa a versão confiável presente em
    main. Reveja o PR inicial e faça merge protegido após revisão independente.
+   Confirme primeiro o status `approval` num PR de prova. O workflow
+   **PostgreSQL decision provenance** corre após o CI de PR e admite
+   `workflow_dispatch` na main para recuperar a validação de um PR aberto.
    Aplique em seguida o ruleset completo com o check approval. Estes passos
    exigem uma identidade com Administration write.
 
