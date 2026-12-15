@@ -10,7 +10,7 @@ jobs:
       github.actor == 'PedroMglo' && github.triggering_actor == 'PedroMglo'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    concurrency: postgres-airflow-app-review-a31cfef
+    concurrency: postgres-provenance-app-review-048d9b2
     steps:
       - name: Create the proposal token
         id: proposer
@@ -30,12 +30,12 @@ jobs:
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
-          base=209dfbde11af70f881873bb45e7e8c4fb6827bf3
-          original=581dc2268617bbc75a1f3fa2c71680fa7dbcf7be
-          candidate=a31cfef961c3844dac6053d9cc77b5cc7ef98b1e
-          branch=automation/review-airflow-discovery-app-a31cfef
+          base=d9a5b0e8e99f7dfcd976d06a164d3d34c72b9589
+          original=d9a5b0e8e99f7dfcd976d06a164d3d34c72b9589
+          candidate=048d9b2e0f2fbb8e6eccddc8e27c976da96274da
+          branch=automation/review-provenance-app-048d9b2
           gh api "$repo/branches/main" | jq -e --arg base "$base" '.protected and .commit.sha == $base' >/dev/null
-          gh api "$repo/pulls/21" | jq -e --arg original "$original" '.head.sha == $original and .state == "open"' >/dev/null
+          gh api "$repo/git/ref/heads/feat/263-recover-decision-provenance" | jq -e --arg candidate "$candidate" '.object.sha == $candidate' >/dev/null
           gh api "$repo/commits/$candidate" | jq -e --arg original "$original" --arg candidate "$candidate" '.sha == $candidate and .commit.verification.verified and [.parents[].sha] == [$original]' >/dev/null
           target=$(gh api "$repo/git/matching-refs/heads/$branch" | jq -r --arg ref "refs/heads/$branch" '.[] | select(.ref == $ref) | .object.sha')
           if [[ -z "$target" ]]; then
@@ -45,7 +45,7 @@ jobs:
           fi
           existing=$(gh api -X GET "$repo/pulls" -f state=open -f base=main -f head="${GITHUB_REPOSITORY_OWNER}:$branch")
           if [[ $(jq length <<< "$existing") == 0 ]]; then
-            existing=$(gh api -X POST "$repo/pulls" -f base=main -f head="$branch" -F maintainer_can_modify=false -f title='Descobrir pedidos Airflow e publicar propostas pela GitHub App' -f body='Substitui a proposta #21 para revisão pelo CODEOWNER. Mantém a descoberta por manifesto e usa tokens de curta duração da GitHub App nos PRs de decisão. Refs #13 e PedroMglo/Airflow-Management#263.' | jq '[.]')
+            existing=$(gh api -X POST "$repo/pulls" -f base=main -f head="$branch" -F maintainer_can_modify=false -f title='Recuperar a validação de proveniência PostgreSQL' -f body='Executa o check approval a partir da main protegida após o CI de PR bem-sucedido e oferece recuperação manual. O HEAD exato é validado com código confiável. Refs #13 e PedroMglo/Airflow-Management#263.' | jq '[.]')
           fi
           jq -e --arg head "$candidate" --arg actor "$APP_SLUG[bot]" 'length == 1 and .[0].head.sha == $head and .[0].user.login == $actor and .[0].user.type == "Bot"' <<< "$existing" >/dev/null
           jq -r '.[0].html_url' <<< "$existing" | tee -a "$GITHUB_STEP_SUMMARY"
