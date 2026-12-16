@@ -168,5 +168,10 @@ def verify_public_approval(api, snapshot, commitment):
             first_parent = code_git("rev-parse", f"{merge}^1").decode().strip()
             check_public_pull(api, first_parent, pull["head"]["sha"], paths)
             main_protection(api, MANAGER, snapshot)
-            return {"commitment": commitment, "revision": snapshot, "approval_pr": pull["number"]}
+            return {
+                "commitment": commitment,
+                "revision": snapshot,
+                "approval_pr": pull["number"],
+                "approval_commit": merge,
+            }
     raise Invalid("A impressão digital não tem PR aprovado de proveniência verificável")

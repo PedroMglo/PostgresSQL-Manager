@@ -3,7 +3,15 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 tools_image=${PGMANAGER_SQITCH_SMOKE_IMAGE:-pgmanager-sqitch-test}
 if [ -z "${PGMANAGER_SQITCH_SMOKE_IMAGE:-}" ]; then
-    docker build -t "$tools_image" "$root/tests/fixtures/sqitch-tools"
+    tools_context="$root/tests/fixtures/sqitch-tools"
+    if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+        read -r instruction base _ < "$tools_context/Dockerfile"
+        [[ "$instruction" == FROM && "$base" =~ @sha256:[a-f0-9]{64}$ ]]
+        bash "$root/tests/prepare_hosted_pg_image.sh" "$base" \
+            docker --context default build -t "$tools_image" "$tools_context"
+    else
+        docker build -t "$tools_image" "$tools_context"
+    fi
 fi
 fixture=$(mktemp -d /tmp/pgmanager-sqitch.XXXXXXXX)
 prefix=pgmanager-sqitch-${fixture##*.}
@@ -46,7 +54,7 @@ for environment in dev prd; do
         pgvector/pgvector:pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782 \
         -c "unix_socket_directories=/var/run/postgresql,$socket" >/dev/null
     containers+=("$container")
-    for i in {1..30}; do
+    for _attempt in {1..30}; do
         if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
         sleep 1
     done

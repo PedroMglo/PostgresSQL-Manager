@@ -155,7 +155,13 @@ class PublicApproval(unittest.TestCase):
     ):
         proof = verify_public_approval(self.api, self.merge, self.commitment)
         self.assertEqual(
-            proof, {"commitment": self.commitment, "revision": self.merge, "approval_pr": 7}
+            proof,
+            {
+                "commitment": self.commitment,
+                "revision": self.merge,
+                "approval_pr": 7,
+                "approval_commit": self.merge,
+            },
         )
         self.assertEqual(gate.call_count, 2)
         review.return_value = False

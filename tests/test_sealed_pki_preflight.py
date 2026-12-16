@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from scripts.pgmanager.contracts import ROOT, Invalid, digest, read
+from scripts.pgmanager.github import BOT, issue_body
 from scripts.pgmanager.postgres import Blocked
 
 from postgres_manager.catalog import Catalog
@@ -13,6 +14,7 @@ from postgres_manager.operations.backup import sha256
 from postgres_manager.security.pki import inspect, openssl
 from postgres_manager.security.preflight import preflight_sealed_security
 from postgres_manager.security.requests import security_binding
+from postgres_manager.security.sealed_execution import stage_sealed_security
 
 
 class PkiPreflight(unittest.TestCase):
@@ -35,7 +37,7 @@ class PkiPreflight(unittest.TestCase):
         with self.assertRaises(Blocked):
             security_binding(catalog, instance, binding, repository)
 
-    def test_reads_approved_origin_and_material_without_creating_state(self):
+    def test_preflight_then_sealed_execution_with_private_receipt(self):
         catalog_file = ROOT / "templates/domains.catalog.example.json"
         catalog = Catalog(read(catalog_file))
         instance = catalog.get("instances", "home-dev")
@@ -121,11 +123,23 @@ class PkiPreflight(unittest.TestCase):
             }
             main_sha, source_sha = "b" * 40, "c" * 40
             source_request = json.dumps(item).encode()
+            private_sha = "d" * 40
+            native_sha = digest(item)
+            source = {
+                "repository": consumer,
+                "commit": source_sha,
+                "path": f"requests/{request_project}/{item['id']}.json",
+            }
             api = Mock(consumer_reader=None)
             api.get.side_effect = {
                 f"repos/{authority}": {"visibility": "private"},
                 f"repos/{consumer}": {"visibility": "private"},
                 f"repos/{consumer}/branches/main": {"commit": {"sha": source_sha}},
+                f"repos/{authority}/branches/main": {"commit": {"sha": private_sha}},
+                f"repos/{authority}/issues/51": {
+                    "body": issue_body(native_sha, item, source),
+                    "user": {"login": BOT},
+                },
                 f"repos/{consumer}/contents/requests/{request_project}/{item['id']}.json?ref={source_sha}": {
                     "type": "file",
                     "encoding": "base64",
@@ -146,17 +160,23 @@ class PkiPreflight(unittest.TestCase):
                 patch.dict("os.environ", runtime),
                 patch(
                     "postgres_manager.security.preflight.verify_public_approval",
-                    return_value={"approval_pr": 42},
+                    return_value={"approval_pr": 42, "approval_commit": "e" * 40},
                 ),
             ):
                 self.assertEqual(
                     preflight_sealed_security(api, policy, envelope, main_sha, source_sha),
-                    {"approval_pr": 42, "preflight": "PASS", "operation": "READ_ONLY"},
+                    {
+                        "approval_pr": 42,
+                        "approval_commit": "e" * 40,
+                        "preflight": "PASS",
+                        "operation": "READ_ONLY",
+                    },
                 )
                 self.assertEqual(
                     source_state,
                     {path.relative_to(work): path.stat().st_mtime_ns for path in work.rglob("*")},
                 )
+                approved_csr = material.read_bytes()
                 material.write_bytes(b"not the approved CSR")
                 with self.assertRaisesRegex(Blocked, "CSR difere"):
                     preflight_sealed_security(api, policy, envelope, main_sha, source_sha)
@@ -182,4 +202,65 @@ class PkiPreflight(unittest.TestCase):
                     self.assertRaises(Invalid),
                 ):
                     preflight_sealed_security(api, policy, envelope, main_sha, source_sha)
-            self.assertFalse((ca / "index.txt").exists())
+                self.assertFalse((ca / "index.txt").exists())
+                material.write_bytes(approved_csr)
+                (ca / "ca.key").chmod(0o600)
+                (ca / "index.txt").touch()
+                (ca / "serial").write_text("01\n")
+                (ca / "crlnumber").write_text("01\n")
+                (ca / "issued").mkdir(mode=0o700)
+                openssl("genpkey", "-algorithm", "Ed25519", "-out", "receipt.key", cwd=work)
+                (work / "receipt.key").chmod(0o600)
+                runtime |= {
+                    "PGMANAGER_ENABLED": "true",
+                    "PGMANAGER_SEALED_SECURITY_ENABLED": "true",
+                    "GITHUB_REPOSITORY": authority,
+                    "GITHUB_REF": "refs/heads/main",
+                    "GITHUB_SHA": private_sha,
+                    "GITHUB_RUN_ID": "230",
+                    "PGMANAGER_RECEIPT_KEY_FILE": str(work / "receipt.key"),
+                }
+                sealed = "postgres_manager.security.sealed_execution"
+                journal = inbox / f"{native_sha}.json"
+                with (
+                    patch.dict("os.environ", runtime),
+                    patch(f"{sealed}.authority_root", return_value=work),
+                    patch(f"{sealed}.revision", return_value=private_sha),
+                    patch(f"{sealed}.git", return_value=b""),
+                    patch(
+                        f"{sealed}.code_git",
+                        side_effect=lambda command, *_: (
+                            main_sha.encode() if command == "rev-parse" else b""
+                        ),
+                    ),
+                    patch(f"{sealed}.main_protection") as protected_tip,
+                    patch(f"{sealed}.report") as report,
+                ):
+                    with (
+                        patch.dict("os.environ", {"PGMANAGER_SEALED_SECURITY_ENABLED": "false"}),
+                        self.assertRaises(Blocked),
+                    ):
+                        stage_sealed_security(api, policy, envelope, main_sha, source_sha, 51)
+                    self.assertFalse(journal.exists())
+                    protected_tip.side_effect = Blocked("main changed before issuing")
+                    with self.assertRaisesRegex(Blocked, "before issuing"):
+                        stage_sealed_security(api, policy, envelope, main_sha, source_sha, 51)
+                    self.assertFalse((inbox / f".{native_sha}.lock").exists())
+                    protected_tip.side_effect = [None, None, Blocked("main changed after issuing")]
+                    with self.assertRaisesRegex(Blocked, "main changed"):
+                        stage_sealed_security(api, policy, envelope, main_sha, source_sha, 51)
+                    self.assertEqual(len(list((ca / "issued").glob("*.pem"))), 1)
+                    self.assertNotIn("receipt", read(journal))
+                    report.assert_not_called()
+                    protected_tip.side_effect = None
+                    self.assertEqual(
+                        stage_sealed_security(api, policy, envelope, main_sha, source_sha, 51), 0
+                    )
+                    payload = read(journal)["receipt"]["payload"]
+                    self.assertEqual(payload["decision_commit"], "e" * 40)
+                    self.assertEqual(
+                        payload["scope"]["system_identifier_sha256"],
+                        digest(instance["system_identifier"]),
+                    )
+                    self.assertEqual(len(list((ca / "issued").glob("*.pem"))), 1)
+                    self.assertEqual(report.call_args.args[1]["repository"], authority)
