@@ -81,6 +81,21 @@ class CatalogProvisioningTests(TestCase):
             with self.subTest(approval=approval), self.assertRaisesRegex(ValueError, "diverge"):
                 authorize_provisioning(self.catalog, self.policy, approval, "2001")
 
+    def test_request_paths_are_unique_across_resource_kinds(self):
+        database = next(item for item in self.items.values() if item["kind"] == "database")
+        role = next(item for item in self.items.values() if item["kind"] == "role")
+        collision = database | {"id": role["id"]}
+        with self.assertRaisesRegex(Invalid, "Identidade de pedido repetida"):
+            plan({digest(role): role, digest(collision): collision}, policy=self.policy)
+
+    def test_new_database_missing_connection_limit_identifies_required_configuration(self):
+        value = deepcopy(self.catalog.value)
+        next(database for database in value["databases"] if database["instance"] == "home-dev").pop(
+            "connection_limit"
+        )
+        with self.assertRaisesRegex(ValueError, "connection_limit no catálogo de provisionamento"):
+            provisioning_requests(Catalog(value), "model-dev", "home-dev")
+
     def test_native_discovery_and_decisions_share_scope(self):
         role = next(item for item in self.items.values() if item["kind"] == "role")
         source = {

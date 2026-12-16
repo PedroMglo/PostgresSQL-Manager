@@ -370,6 +370,9 @@ def main(argv=None):
     pkipre.add_argument("envelope")
     pkipre.add_argument("--main-sha", required=True)
     pkipre.add_argument("--source-sha", required=True)
+    provision_pre = sub.add_parser("preflight-sealed-provisioning")
+    provision_pre.add_argument("manifest")
+    provision_pre.add_argument("--main-sha", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
@@ -397,6 +400,17 @@ def main(argv=None):
             print(canonical(verified).decode())
             return 0
         policy = authority()
+        if args.command == "preflight-sealed-provisioning":
+            from pathlib import Path
+
+            from .sealed_provisioning import preflight_sealed_provisioning
+
+            print_changes(
+                preflight_sealed_provisioning(
+                    api_client(), policy, Path(args.manifest), args.main_sha
+                )
+            )
+            return 0
         if args.command == "preflight-sealed-security":
             from pathlib import Path
 

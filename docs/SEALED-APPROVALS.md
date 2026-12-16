@@ -78,3 +78,23 @@ omitido ou com o valor `"deployment"`.
 
 O resultado comprova a pré-validação em leitura. A emissão e a verificação de
 `CONNECT` têm evidências próprias no fluxo de execução autorizado.
+
+### Pré-validação de um lote de provisionamento
+
+Na autoridade privada, guarde um manifesto `0600` com `version: 1` e a lista
+`requests`. Cada entrada identifica `request_sha256`, o `issue` canónico e a
+`source` com `repository`, `commit` e `path`, tal como no contrato de decisão
+v1. Guarde cada envelope com ação `reconcile` em `<request_sha256>.json` no
+mesmo diretório. A política e o catálogo privados devem apontar para a instância
+e o ambiente pretendidos.
+
+~~~sh
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin preflight-sealed-provisioning \
+  "$MANIFEST" --main-sha "$PUBLIC_MAIN_SHA"
+~~~
+
+O Manager valida cada origem, issue e compromisso, confere os pedidos com o
+catálogo privado e resolve a ordem através do grafo nativo. Uma dependência
+ausente bloqueia o lote. O comando devolve a contagem e o digest da ordem sem
+abrir uma ligação PostgreSQL. O passo de execução continua a exigir os gates
+próprios do reconciliador.
