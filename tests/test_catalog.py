@@ -17,6 +17,18 @@ class CatalogTests(unittest.TestCase):
     def setUp(self):
         self.example = json.loads((ROOT / "templates/catalog.example.json").read_text())
 
+    def test_personal_mesh_catalog_has_eight_databases_per_instance(self):
+        value = json.loads((ROOT / "templates/mesh.catalog.example.json").read_text())
+        Catalog(value)
+        self.assertEqual(len(value["databases"]), 16)
+        for instance in ("mesh-dev", "mesh-prd"):
+            databases = [row for row in value["databases"] if row["instance"] == instance]
+            self.assertEqual(len(databases), 8)
+            self.assertEqual(sum(row["name"] == "fixture_federation" for row in databases), 1)
+        value["databases"][0]["owner"] = "prd-telemetry-owner"
+        with self.assertRaises(ValueError):
+            Catalog(value)
+
     def test_strict_contract_references(self):
         Catalog(self.example)
         for collection, field, invalid in (

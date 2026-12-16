@@ -4,7 +4,7 @@ import fcntl
 import os
 from pathlib import Path
 
-from scripts.pgmanager.contracts import read
+from scripts.pgmanager.contracts import Invalid, read
 from scripts.pgmanager.github import report
 from scripts.pgmanager.postgres import Blocked
 from scripts.pgmanager.receipts import preflight_key
@@ -13,6 +13,29 @@ from ..operations.authority import instance_job, job_receipt, private_input
 from ..operations.backup import sha256
 from ..operations.state import atomic_json, private_dir
 from .pki import inspect, issue, revoke
+
+
+def approved_directory(path):
+    if (
+        not path.is_absolute()
+        or path.resolve(strict=True) != path
+        or not path.is_dir()
+        or path.stat().st_uid != os.getuid()
+        or path.stat().st_mode & 0o077
+    ):
+        raise Invalid("A verificação requer um diretório privado já preparado")
+    return path
+
+
+def client_ca_directory(instance):
+    configured = instance.get("client_ca_directory")
+    if configured is not None:
+        path = Path(configured)
+        if str(path) != configured:
+            raise Invalid("O diretório da CA deve usar o caminho canónico no catálogo")
+    else:
+        path = Path(os.environ["PGMANAGER_CLIENT_CA_ROOT"]) / instance["id"]
+    return approved_directory(path)
 
 
 def assets(directory, spec):
@@ -72,9 +95,8 @@ def stage_security(api, policy, revision, sha, verify_authority):
     role = security_binding(catalog, instance, spec, grant["source"]["repository"])
 
     directory = Path(os.environ["PGMANAGER_PKI_STATE"])
-    ca = Path(os.environ["PGMANAGER_CLIENT_CA_ROOT"]) / instance["id"]
+    ca = client_ca_directory(instance)
     private_dir(directory)
-    private_dir(ca)
     receipt = stage_security_material(grant, role, directory, ca, revision, guard)
     report(api, policy, grant, {"status": "VERIFIED", "pre": "PASS", "post": "PASS"}, receipt)
     return 0

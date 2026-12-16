@@ -15,6 +15,8 @@ from scripts.pgmanager.sealed_approvals import (
     public_path,
     read_envelope,
     verify_public_approval,
+    verify_public_approvals,
+    verify_public_withdrawals,
 )
 
 
@@ -104,6 +106,7 @@ class PublicApproval(unittest.TestCase):
         self.approval.write_text(self.commitment + "\n")
         self.merge = self.commit()
         self.change = {"filename": self.relative, "status": "added"}
+        self.changes = [self.change]
         self.api = Mock()
         self.api.get.side_effect = self.response
         self.api.pages.side_effect = self.pages
@@ -129,20 +132,21 @@ class PublicApproval(unittest.TestCase):
                 "merge_commit_sha": self.merge,
                 "base": {"ref": "main", "repo": {"full_name": MANAGER}},
                 "head": {"sha": "b" * 40, "repo": {"full_name": MANAGER}},
-                "changed_files": 1,
+                "changed_files": len(self.changes),
             }
         if "/contents/" in path:
+            name = path.split("/contents/", 1)[1].split("?", 1)[0].split("/")[-1]
             return {
                 "type": "file",
                 "encoding": "base64",
                 "size": 65,
-                "content": b64encode((self.commitment + "\n").encode()).decode(),
+                "content": b64encode((name + "\n").encode()).decode(),
             }
         raise AssertionError(f"Unexpected API read: {path}")
 
     def pages(self, path):
         if path.endswith("/files"):
-            return [self.change]
+            return self.changes
         if path.endswith("/pulls"):
             return [{"number": 7}]
         raise AssertionError(f"Unexpected API read: {path}")
@@ -198,3 +202,70 @@ class PublicApproval(unittest.TestCase):
         self.api.get.return_value = {"type": "file", "encoding": "base64", "size": 300}
         with self.assertRaisesRegex(Invalid, "retirada definitiva"):
             check_public_pull(self.api, self.base, self.merge, [self.change])
+
+    @patch("scripts.pgmanager.sealed_approvals.protected_review", return_value=True)
+    @patch("scripts.pgmanager.sealed_approvals.verified_commit", return_value=True)
+    @patch("scripts.pgmanager.sealed_approvals.main_protection")
+    def test_withdrawal_proves_original_grant_and_reviewed_removal(self, gate, signature, review):
+        self.approval.unlink()
+        removed = self.commit()
+        head = "d" * 40
+
+        def response(endpoint):
+            if endpoint.endswith("/pulls/8"):
+                original = self.response(endpoint.removesuffix("8") + "7")
+                return original | {
+                    "number": 8,
+                    "merge_commit_sha": removed,
+                    "head": original["head"] | {"sha": head},
+                }
+            return self.response(endpoint)
+
+        def pages(endpoint):
+            if endpoint.endswith(f"/commits/{removed}/pulls"):
+                return [{"number": 8}]
+            if endpoint.endswith("/pulls/8/files"):
+                return [self.change | {"status": "removed"}]
+            return self.pages(endpoint)
+
+        self.api.get.side_effect = response
+        self.api.pages.side_effect = pages
+        proof = verify_public_withdrawals(self.api, removed, [self.commitment])[self.commitment]
+        self.assertEqual(proof["approval_commit"], self.merge)
+        self.assertEqual(proof["approval_pr"], 7)
+        self.assertEqual(proof["withdrawal_commit"], removed)
+        self.assertEqual(proof["withdrawal_pr"], 8)
+        self.assertEqual(gate.call_count, 2)
+        signature.side_effect = lambda _, __, commit: commit != removed
+        with self.assertRaisesRegex(Invalid, "assinatura verificada"):
+            verify_public_withdrawals(self.api, removed, [self.commitment])
+        with self.assertRaisesRegex(Invalid, "remoção definitiva"):
+            verify_public_withdrawals(self.api, self.merge, [self.commitment])
+        signature.side_effect = None
+        review.side_effect = lambda _, __, pull: pull["number"] == 7
+        with self.assertRaisesRegex(Invalid, "PR aprovado"):
+            verify_public_withdrawals(self.api, removed, [self.commitment])
+
+    @patch("scripts.pgmanager.sealed_approvals.protected_review", return_value=True)
+    @patch("scripts.pgmanager.sealed_approvals.verified_commit", return_value=True)
+    @patch("scripts.pgmanager.sealed_approvals.main_protection")
+    def test_batch_verifies_each_merge_once_and_requires_each_path(self, gate, signature, review):
+        other = "c" * 64
+        relative = public_path(other)
+        (self.root / relative).write_text(other + "\n")
+        self.git("add", relative)
+        self.git("commit", "-q", "--amend", "--no-edit")
+        self.merge = self.git("rev-parse", "HEAD").strip()
+        self.changes.append({"filename": relative, "status": "added"})
+
+        proofs = verify_public_approvals(self.api, self.merge, [self.commitment, other])
+        self.assertEqual(set(proofs), {self.commitment, other})
+        self.assertTrue(all(proof["approval_commit"] == self.merge for proof in proofs.values()))
+        self.assertEqual(self.api.pages.call_count, 2)
+        self.assertEqual(gate.call_count, 2)
+        self.assertEqual(signature.call_count, 2)
+        review.assert_called_once()
+
+        self.changes.pop()
+        with self.assertRaisesRegex(Invalid, "PR aprovado"):
+            verify_public_approvals(self.api, self.merge, [self.commitment, other])

@@ -1,0 +1,364 @@
+{
+  "contract": "postgres-manager.catalog.v1",
+  "instances": [
+    {
+      "id": "mesh-dev",
+      "environment": "dev",
+      "system_identifier": "2001",
+      "major": 18
+    },
+    {
+      "id": "mesh-prd",
+      "environment": "prd",
+      "system_identifier": "2002",
+      "major": 18
+    }
+  ],
+  "projects": [
+    {
+      "id": "dev-telemetry",
+      "environment": "dev",
+      "repository": "example/telemetry"
+    },
+    {
+      "id": "dev-knowledge",
+      "environment": "dev",
+      "repository": "example/knowledge"
+    },
+    {
+      "id": "dev-core",
+      "environment": "dev",
+      "repository": "example/core"
+    },
+    {
+      "id": "dev-electricity",
+      "environment": "dev",
+      "repository": "example/electricity"
+    },
+    {
+      "id": "dev-water",
+      "environment": "dev",
+      "repository": "example/water"
+    },
+    {
+      "id": "dev-climate",
+      "environment": "dev",
+      "repository": "example/climate"
+    },
+    {
+      "id": "dev-device-health",
+      "environment": "dev",
+      "repository": "example/device-health"
+    },
+    {
+      "id": "dev-federation",
+      "environment": "dev",
+      "repository": "example/federation"
+    },
+    {
+      "id": "prd-telemetry",
+      "environment": "prd",
+      "repository": "example/telemetry"
+    },
+    {
+      "id": "prd-knowledge",
+      "environment": "prd",
+      "repository": "example/knowledge"
+    },
+    {
+      "id": "prd-core",
+      "environment": "prd",
+      "repository": "example/core"
+    },
+    {
+      "id": "prd-electricity",
+      "environment": "prd",
+      "repository": "example/electricity"
+    },
+    {
+      "id": "prd-water",
+      "environment": "prd",
+      "repository": "example/water"
+    },
+    {
+      "id": "prd-climate",
+      "environment": "prd",
+      "repository": "example/climate"
+    },
+    {
+      "id": "prd-device-health",
+      "environment": "prd",
+      "repository": "example/device-health"
+    },
+    {
+      "id": "prd-federation",
+      "environment": "prd",
+      "repository": "example/federation"
+    }
+  ],
+  "roles": [
+    {
+      "id": "dev-telemetry-owner",
+      "project": "dev-telemetry",
+      "instance": "mesh-dev",
+      "name": "fixture_telemetry__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "dev-knowledge-owner",
+      "project": "dev-knowledge",
+      "instance": "mesh-dev",
+      "name": "fixture_knowledge__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "dev-core-owner",
+      "project": "dev-core",
+      "instance": "mesh-dev",
+      "name": "fixture_core__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "dev-electricity-owner",
+      "project": "dev-electricity",
+      "instance": "mesh-dev",
+      "name": "fixture_electricity__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "dev-water-owner",
+      "project": "dev-water",
+      "instance": "mesh-dev",
+      "name": "fixture_water__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "dev-climate-owner",
+      "project": "dev-climate",
+      "instance": "mesh-dev",
+      "name": "fixture_climate__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "dev-device-health-owner",
+      "project": "dev-device-health",
+      "instance": "mesh-dev",
+      "name": "fixture_device_health__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "dev-federation-owner",
+      "project": "dev-federation",
+      "instance": "mesh-dev",
+      "name": "fixture_federation__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "prd-telemetry-owner",
+      "project": "prd-telemetry",
+      "instance": "mesh-prd",
+      "name": "fixture_telemetry__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "prd-knowledge-owner",
+      "project": "prd-knowledge",
+      "instance": "mesh-prd",
+      "name": "fixture_knowledge__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "prd-core-owner",
+      "project": "prd-core",
+      "instance": "mesh-prd",
+      "name": "fixture_core__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "prd-electricity-owner",
+      "project": "prd-electricity",
+      "instance": "mesh-prd",
+      "name": "fixture_electricity__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "prd-water-owner",
+      "project": "prd-water",
+      "instance": "mesh-prd",
+      "name": "fixture_water__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "prd-climate-owner",
+      "project": "prd-climate",
+      "instance": "mesh-prd",
+      "name": "fixture_climate__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "prd-device-health-owner",
+      "project": "prd-device-health",
+      "instance": "mesh-prd",
+      "name": "fixture_device_health__owner",
+      "login": false,
+      "classification": "manager"
+    },
+    {
+      "id": "prd-federation-owner",
+      "project": "prd-federation",
+      "instance": "mesh-prd",
+      "name": "fixture_federation__owner",
+      "login": false,
+      "classification": "manager"
+    }
+  ],
+  "databases": [
+    {
+      "id": "dev-telemetry",
+      "project": "dev-telemetry",
+      "instance": "mesh-dev",
+      "name": "fixture_telemetry",
+      "owner": "dev-telemetry-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "dev-knowledge",
+      "project": "dev-knowledge",
+      "instance": "mesh-dev",
+      "name": "fixture_knowledge",
+      "owner": "dev-knowledge-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "dev-core",
+      "project": "dev-core",
+      "instance": "mesh-dev",
+      "name": "fixture_core",
+      "owner": "dev-core-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "dev-electricity",
+      "project": "dev-electricity",
+      "instance": "mesh-dev",
+      "name": "fixture_electricity",
+      "owner": "dev-electricity-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "dev-water",
+      "project": "dev-water",
+      "instance": "mesh-dev",
+      "name": "fixture_water",
+      "owner": "dev-water-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "dev-climate",
+      "project": "dev-climate",
+      "instance": "mesh-dev",
+      "name": "fixture_climate",
+      "owner": "dev-climate-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "dev-device-health",
+      "project": "dev-device-health",
+      "instance": "mesh-dev",
+      "name": "fixture_device_health",
+      "owner": "dev-device-health-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "dev-federation",
+      "project": "dev-federation",
+      "instance": "mesh-dev",
+      "name": "fixture_federation",
+      "owner": "dev-federation-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "prd-telemetry",
+      "project": "prd-telemetry",
+      "instance": "mesh-prd",
+      "name": "fixture_telemetry",
+      "owner": "prd-telemetry-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "prd-knowledge",
+      "project": "prd-knowledge",
+      "instance": "mesh-prd",
+      "name": "fixture_knowledge",
+      "owner": "prd-knowledge-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "prd-core",
+      "project": "prd-core",
+      "instance": "mesh-prd",
+      "name": "fixture_core",
+      "owner": "prd-core-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "prd-electricity",
+      "project": "prd-electricity",
+      "instance": "mesh-prd",
+      "name": "fixture_electricity",
+      "owner": "prd-electricity-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "prd-water",
+      "project": "prd-water",
+      "instance": "mesh-prd",
+      "name": "fixture_water",
+      "owner": "prd-water-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "prd-climate",
+      "project": "prd-climate",
+      "instance": "mesh-prd",
+      "name": "fixture_climate",
+      "owner": "prd-climate-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "prd-device-health",
+      "project": "prd-device-health",
+      "instance": "mesh-prd",
+      "name": "fixture_device_health",
+      "owner": "prd-device-health-owner",
+      "classification": "manager"
+    },
+    {
+      "id": "prd-federation",
+      "project": "prd-federation",
+      "instance": "mesh-prd",
+      "name": "fixture_federation",
+      "owner": "prd-federation-owner",
+      "classification": "manager"
+    }
+  ],
+  "schemas": [],
+  "extensions": [],
+  "memberships": [],
+  "grants": [],
+  "bindings": []
+}

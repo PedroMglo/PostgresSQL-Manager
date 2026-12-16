@@ -493,6 +493,14 @@ def report(api, policy, grant, state, envelope=None):
     state_label = apply_labels(api, root, issue, status)
     stable = f"<!-- postgres-status:v1 {grant['request_sha256']} -->"
     lines = [stable, f"Estado `{status}` · PRE `{state['pre']}` · POST `{state['post']}`."]
+    if status == "REVOKED" and (withdrawal := grant.get("withdrawal_proof")):
+        lines.extend(
+            [
+                "",
+                f"Retirada aprovada em `PedroMglo/PostgresSQL-Manager#{withdrawal['withdrawal_pr']}` "
+                f"na revisão `{withdrawal['withdrawal_commit']}`.",
+            ]
+        )
     if envelope:
         lines.extend(
             [

@@ -1,0 +1,7 @@
+%syntax-version=1.0.0
+%project=domain_audit
+
+receipts 2026-12-16T17:40:00Z PostgreSQL Manager <developers@example.invalid> # Domain operation and publication receipts
+inventory [receipts] 2026-12-16T17:40:01Z PostgreSQL Manager <developers@example.invalid> # Restricted native metadata interfaces
+status [receipts] 2026-12-16T17:40:02Z PostgreSQL Manager <developers@example.invalid> # Redacted source and publication status
+@v1 2026-12-16T17:40:03Z PostgreSQL Manager <developers@example.invalid>
