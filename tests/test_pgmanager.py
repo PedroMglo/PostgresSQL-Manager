@@ -20,15 +20,50 @@ from scripts.pgmanager.contracts import (
     request,
 )
 from scripts.pgmanager.git_state import (
+    AUTHORITY_FILES,
     decision_path,
     prove_merge,
     validate_decision,
+    verify_authority_layout,
     verify_decision_graph,
 )
 from scripts.pgmanager.receipts import payload, sign, verify
 from scripts.pgmanager.reconcile import reconcile
 
 from scripts.pgmanager import github
+
+
+class AuthorityLayout(unittest.TestCase):
+    def test_split_authority_requires_exact_code_pin_and_workflows(self):
+        pin = b"a" * 40
+        for defect in (None, "pin", "workflow", "symlink", "environment"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                for name in (*AUTHORITY_FILES, ".github/CODEOWNERS", "policies/manager-code.sha"):
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(pin + b"\n" if name.endswith(".sha") else b"fixture\n")
+                workflow = root / ".github/workflows/approval.yml"
+                if defect == "pin":
+                    (root / "policies/manager-code.sha").write_bytes(b"b" * 40 + b"\n")
+                elif defect == "workflow":
+                    workflow.write_bytes(b"changed\n")
+                elif defect == "symlink":
+                    workflow.unlink()
+                    workflow.symlink_to(root / ".github/CODEOWNERS")
+                policy = {} if defect == "environment" else {"environment": "dev"}
+                with (
+                    patch("scripts.pgmanager.git_state.authority_root", return_value=root),
+                    patch(
+                        "scripts.pgmanager.git_state.subprocess.check_output",
+                        side_effect=[pin + b"\n", *([b"fixture\n"] * len(AUTHORITY_FILES))],
+                    ),
+                ):
+                    if defect:
+                        with self.assertRaises(Invalid):
+                            verify_authority_layout(policy)
+                    else:
+                        verify_authority_layout(policy)
 
 
 class Contracts(unittest.TestCase):
@@ -340,10 +375,14 @@ class Authorization(unittest.TestCase):
         outputs = [canonical(value), commit.encode(), base.encode(), f"A\t{path}\n".encode()]
 
         class API:
-            def __init__(self, permission, actual_sha, unsigned=None):
+            def __init__(
+                self, permission, actual_sha, unsigned=None, event="workflow_run", branch="main"
+            ):
                 self.role = permission
                 self.actual_sha = actual_sha
                 self.unsigned = unsigned
+                self.event = event
+                self.branch = branch
 
             def pages(self, path):
                 if path.endswith("/statuses"):
@@ -379,7 +418,10 @@ class Authorization(unittest.TestCase):
                     }
                 if "/actions/runs/" in path:
                     return {
-                        "event": "pull_request_target",
+                        "event": self.event,
+                        "head_branch": self.branch,
+                        "head_repository": {"full_name": "example/manager"},
+                        "head_sha": base,
                         "path": ".github/workflows/approval.yml",
                         "conclusion": "success",
                         "created_at": "2030-01-01",
@@ -398,17 +440,23 @@ class Authorization(unittest.TestCase):
             def permission(self, repo, actor):
                 return self.role
 
-        with patch("scripts.pgmanager.git_state.git", side_effect=outputs):
-            proof = prove_merge(API("admin", commit), path, value, self.policy, commit)
-            self.assertEqual(proof["merge_commit"], commit)
-            self.assertEqual(proof["pr"], 15)
+        for event in ("workflow_run", "workflow_dispatch", "pull_request_target"):
+            with (
+                self.subTest(event=event),
+                patch("scripts.pgmanager.git_state.git", side_effect=outputs),
+            ):
+                proof = prove_merge(
+                    API("admin", commit, event=event), path, value, self.policy, commit
+                )
+                self.assertEqual(proof["merge_commit"], commit)
+                self.assertEqual(proof["pr"], 15)
         for permission, actual in [("write", commit), ("admin", base)]:
             with (
                 patch("scripts.pgmanager.git_state.git", side_effect=outputs),
                 self.assertRaises(Invalid),
             ):
                 prove_merge(API(permission, actual), path, value, self.policy, commit)
-        for unsigned in (commit, "d" * 40):
+        for unsigned in (commit, base, "d" * 40):
             with (
                 patch("scripts.pgmanager.git_state.git", side_effect=outputs),
                 self.assertRaises(Invalid),
@@ -416,6 +464,12 @@ class Authorization(unittest.TestCase):
                 prove_merge(
                     API("admin", commit, unsigned=unsigned), path, value, self.policy, commit
                 )
+        for arguments in ({"branch": "work"}, {"event": "push"}):
+            with (
+                patch("scripts.pgmanager.git_state.git", side_effect=outputs),
+                self.assertRaises(Invalid),
+            ):
+                prove_merge(API("admin", commit, **arguments), path, value, self.policy, commit)
 
     def test_automation_publishes_only_a_verified_decision_commit(self):
         snapshot = "b" * 40
