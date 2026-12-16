@@ -11,8 +11,11 @@ jobs:
   secrets:
     runs-on: >-
       ${{ fromJSON(github.event.repository.private && github.repository != 'PedroMglo/PostgresSQL-Manager'
-      && github.event_name == 'workflow_dispatch'
       && vars.POSTGRES_AUTHORITY_SELF_HOSTED_CI_ENABLED == 'true'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/'))
+          || (github.event_name == 'pull_request' && github.base_ref == 'main'
+              && github.event.pull_request.head.repo.full_name == github.repository))
       && '["self-hosted","linux","x64","postgresql-authority-ci"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
