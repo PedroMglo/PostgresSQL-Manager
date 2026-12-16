@@ -41,6 +41,20 @@ def identity(db):
     ).fetchone()
 
 
+def secure_transport(db):
+    params = db.info.get_parameters()
+    host = params.get("host", "")
+    return bool(
+        host
+        and "," not in host
+        and not params.get("hostaddr")
+        and (
+            host.startswith("/")
+            or (params.get("sslmode") == "verify-full" and db.pgconn.ssl_in_use)
+        )
+    )
+
+
 def confirm_instance(db, instance, database=None, *, write=False):
     actual = identity(db)
     if (

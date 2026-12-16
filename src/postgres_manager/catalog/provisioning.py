@@ -1,0 +1,183 @@
+"""Compile desired infrastructure to the existing protected request format."""
+
+from scripts.pgmanager.contracts import digest, plan
+
+from . import KINDS
+
+
+def provisioning_requests(catalog, project_id, instance_id):
+    items, _ = compile_project(catalog, project_id, instance_id)
+    return items
+
+
+def catalog_scope(catalog, project_id, instance_id):
+    scope = {"project": project_id}
+    for collection in ("databases", "roles"):
+        scope[collection] = sorted(
+            item["name"]
+            for item in catalog.items[collection].values()
+            if item["project"] == project_id
+            and item["instance"] == instance_id
+            and item["classification"] == "manager"
+        )
+    return scope
+
+
+def authorize_provisioning(catalog, policy, approvals, system_identifier):
+    scopes = {key: entry for key, entry in policy["projects"].items() if "catalog_scope" in entry}
+    environment = policy.get("environment")
+    if environment is None:
+        if catalog.new_only or scopes:
+            raise ValueError("Catálogo new-only exige ambiente explícito na autoridade")
+        return None
+
+    instance = catalog.get("instances", policy["instance"])
+    if instance["environment"] != environment or instance["system_identifier"] != system_identifier:
+        raise ValueError("Política, catálogo e identidade física não coincidem")
+
+    if scopes and not catalog.new_only:
+        raise ValueError("Os nomes físicos vinculados exigem catálogo new-only")
+
+    projects = {
+        project["request_project"]: project
+        for project in catalog.items["projects"].values()
+        if project["environment"] == environment and "request_project" in project
+    }
+    for key, entry in scopes.items():
+        project = projects.get(key)
+        if (
+            not project
+            or project["repository"] != entry["repository"]
+            or catalog_scope(catalog, project["id"], instance["id"])
+            != {
+                **entry["catalog_scope"],
+                "databases": sorted(entry["catalog_scope"]["databases"]),
+                "roles": sorted(entry["catalog_scope"]["roles"]),
+            }
+        ):
+            raise ValueError(
+                "Política de nomes físicos diverge do projeto ou da instância do catálogo"
+            )
+    expected = {}
+    for sha, grant in approvals.items():
+        request_project = grant["request"]["project"]
+        project = projects.get(request_project)
+        if project is None or request_project not in scopes:
+            if catalog.new_only:
+                raise ValueError("Decisão física sem âmbito protegido no catálogo new-only")
+            continue
+        if request_project not in expected:
+            expected[request_project] = provisioning_requests(
+                catalog, project["id"], instance["id"]
+            )
+        if (
+            grant["source"]["repository"] != project["repository"]
+            or sha not in expected[request_project]
+            or "adoption_sha256" in grant
+        ):
+            raise ValueError("Decisão física diverge do catálogo de provisionamento")
+
+    executors = {
+        catalog.get("roles", schema["owner"])["name"]
+        for schema in catalog.items["schemas"].values()
+        if schema["instance"] == instance["id"]
+        and schema["classification"] == "manager"
+        and schema.get("purpose") in {"managed", "extension"}
+    }
+    if len(executors) > 1:
+        raise ValueError("Catálogo declara mais de uma identidade administrativa na instância")
+    return next(iter(executors), None)
+
+
+def compile_project(catalog, project_id, instance_id):
+    project = catalog.get("projects", project_id)
+    instance = catalog.get("instances", instance_id)
+    if "request_project" not in project or project["environment"] != instance["environment"]:
+        raise ValueError("Projeto sem contrato de provisionamento para a instância")
+    items = {}
+    identities = {}
+    for kind, collection in KINDS.items():
+        for entry in catalog.items[collection].values():
+            if (
+                entry["project"] != project_id
+                or entry["instance"] != instance_id
+                or entry["classification"] == "external"
+            ):
+                continue
+            request_kind = "access" if kind == "grant" else kind
+            spec, dependencies = build_spec(catalog, kind, entry)
+            if not dependencies <= identities.keys():
+                raise ValueError("Provisionamento depende de recurso externo ou ausente")
+            request = {
+                "version": 1,
+                "kind": request_kind,
+                "id": entry["id"].replace("-", "_"),
+                "project": project["request_project"],
+                "operation": "grant"
+                if kind in {"grant", "membership", "default_privileges"}
+                else "create",
+                "depends_on": sorted(identities[key] for key in dependencies),
+                "spec": spec,
+            }
+            sha = digest(request)
+            identities[kind, entry["id"]] = sha
+            items[sha] = request
+    scope = catalog_scope(catalog, project_id, instance_id)
+    policy = {"projects": {project["request_project"]: {"catalog_scope": scope}}}
+    return {sha: items[sha] for sha in plan(items, policy=policy)}, identities
+
+
+def build_spec(catalog, kind, entry):
+    deps = set()
+
+    def resolve(target, field):
+        identity = entry[field]
+        deps.add((target, identity))
+        return catalog.get(KINDS[target], identity)["name"]
+
+    spec = {}
+    if "database" in entry:
+        spec["database"] = resolve("database", "database")
+    if "schema" in entry:
+        spec["schema"] = resolve("schema", "schema")
+    if "name" in entry:
+        spec["name"] = entry["name"]
+    if "privilege" in entry:
+        spec["privilege"] = entry["privilege"]
+    match kind:
+        case "role":
+            spec["login"] = entry["login"]
+            if "connection_limit" in entry:
+                spec["connection_limit"] = entry["connection_limit"]
+        case "database":
+            if "connection_limit" not in entry:
+                raise ValueError(
+                    "A base gerida exige connection_limit no catálogo de provisionamento"
+                )
+            spec.update(owner=resolve("role", "owner"), connection_limit=entry["connection_limit"])
+        case "schema":
+            spec["schema"] = spec.pop("name")
+            spec["purpose"] = entry["purpose"]
+            if spec["purpose"] == "consumer":
+                spec["owner"] = resolve("role", "owner")
+            elif (
+                entry["object_manager"] != "manager"
+                or catalog.get("roles", entry["owner"])["classification"] != "external"
+            ):
+                raise ValueError("Schema administrativo exige o owner executor externo")
+        case "extension":
+            spec["version"] = entry["version"]
+        case "membership":
+            spec.update(group=resolve("role", "role"), member=resolve("role", "member"))
+        case "grant":
+            spec.update(
+                target="schema" if "schema" in entry else "database",
+                grantee=resolve("role", "role"),
+            )
+        case "default_privileges":
+            spec.update(
+                creator=resolve("role", "creator"),
+                grantee=resolve("role", "role"),
+                object_type=entry["object_type"],
+            )
+    return spec, deps

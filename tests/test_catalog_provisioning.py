@@ -1,0 +1,124 @@
+from copy import deepcopy
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from scripts.pgmanager.contracts import Invalid, digest, plan, read, request, validate
+from scripts.pgmanager.git_state import validate_decision, verify_decision_graph
+
+from postgres_manager.catalog import Catalog
+from postgres_manager.catalog.provisioning import (
+    authorize_provisioning,
+    catalog_scope,
+    provisioning_requests,
+)
+from scripts.pgmanager import github
+
+
+class CatalogProvisioningTests(TestCase):
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1]
+        self.catalog = Catalog(read(root / "templates/domains.catalog.example.json"))
+        self.items = provisioning_requests(self.catalog, "model-dev", "home-dev")
+        self.policy = {
+            "version": 1,
+            "repository": "example/manager",
+            "instance": "home-dev",
+            "environment": "dev",
+            "administrators": ["owner"],
+            "projects": {
+                "homemodel": {
+                    "repository": "example/home-model",
+                    "branch": "air-dev",
+                    "catalog_scope": catalog_scope(self.catalog, "model-dev", "home-dev"),
+                }
+            },
+        }
+        self.approvals = {
+            sha: {"request": item, "source": {"repository": "example/home-model"}}
+            for sha, item in self.items.items()
+        }
+
+    def test_exact_names_only_with_the_project_scope(self):
+        validate(self.policy, "policy")
+        database = next(item for item in self.items.values() if item["kind"] == "database")
+        self.assertIn(
+            database["spec"]["name"], {"fixture_home_platform", "fixture_home_restricted"}
+        )
+        with self.assertRaisesRegex(Invalid, "prefixo"):
+            request(database)
+        self.assertEqual(request(database, policy=self.policy), database)
+        self.assertEqual(list(self.items), plan(self.items, policy=self.policy))
+
+        for field in ("name", "owner"):
+            invalid = deepcopy(database)
+            invalid["spec"][field] = "homemodel__unlisted"
+            with self.subTest(field=field), self.assertRaisesRegex(Invalid, "fora do âmbito"):
+                request(invalid, policy=self.policy)
+
+    def test_topology_and_contract_change_are_rejected_before_provisioning(self):
+        self.assertEqual(
+            authorize_provisioning(self.catalog, self.policy, self.approvals, "2001"), "postgres"
+        )
+        with self.assertRaisesRegex(ValueError, "identidade física"):
+            authorize_provisioning(self.catalog, self.policy, self.approvals, "2002")
+        other = self.policy | {"instance": "home-prd", "environment": "prd"}
+        with self.assertRaisesRegex(ValueError, "nomes físicos"):
+            authorize_provisioning(self.catalog, other, self.approvals, "2002")
+        prod = provisioning_requests(self.catalog, "model-prd", "home-prd")
+        self.assertFalse(prod.keys() & self.items.keys())
+        target = next(item for item in self.items.values() if item["kind"] == "database")
+        edited = deepcopy(target)
+        edited["spec"]["connection_limit"] += 1
+        for approval in (
+            {digest(edited): self.approvals[digest(target)] | {"request": edited}},
+            {digest(target): self.approvals[digest(target)] | {"adoption_sha256": "0" * 64}},
+            {
+                digest(target): self.approvals[digest(target)]
+                | {"source": {"repository": "example/foreign"}}
+            },
+        ):
+            with self.subTest(approval=approval), self.assertRaisesRegex(ValueError, "diverge"):
+                authorize_provisioning(self.catalog, self.policy, approval, "2001")
+
+    def test_request_paths_are_unique_across_resource_kinds(self):
+        database = next(item for item in self.items.values() if item["kind"] == "database")
+        role = next(item for item in self.items.values() if item["kind"] == "role")
+        collision = database | {"id": role["id"]}
+        with self.assertRaisesRegex(Invalid, "Identidade de pedido repetida"):
+            plan({digest(role): role, digest(collision): collision}, policy=self.policy)
+
+    def test_new_database_missing_connection_limit_identifies_required_configuration(self):
+        value = deepcopy(self.catalog.value)
+        next(database for database in value["databases"] if database["instance"] == "home-dev").pop(
+            "connection_limit"
+        )
+        with self.assertRaisesRegex(ValueError, "connection_limit no catálogo de provisionamento"):
+            provisioning_requests(Catalog(value), "model-dev", "home-dev")
+
+    def test_native_discovery_and_decisions_share_scope(self):
+        role = next(item for item in self.items.values() if item["kind"] == "role")
+        source = {
+            "repository": "example/home-model",
+            "commit": "1" * 40,
+            "path": f"requests/homemodel/{role['id']}.json",
+        }
+        record = {
+            "version": 1,
+            "action": "approve",
+            "issue": 10,
+            "source": source,
+            "request": role,
+            "request_sha256": digest(role),
+        }
+        self.assertEqual(validate_decision(record, self.policy), record)
+        verify_decision_graph({"role": record}, policy=self.policy)
+        with self.assertRaisesRegex(Invalid, "prefixo"):
+            verify_decision_graph({"role": record})
+        with patch.object(github, "remote_json", return_value=role):
+            self.assertEqual(github.remote_request(Mock(), source, policy=self.policy), role)
+        api = Mock()
+        api.get.return_value = {"visibility": "public"}
+        with self.assertRaisesRegex(Invalid, "autoridade privada"):
+            github.discover(api, self.policy)
+        api.get.assert_called_once_with("repos/example/manager")

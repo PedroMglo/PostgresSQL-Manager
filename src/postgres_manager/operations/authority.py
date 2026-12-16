@@ -72,6 +72,12 @@ def job_receipt(grant, key, revision, evidence):
 
     item = grant["request"]
     spec = item["spec"]
+    scope = {}
+    if system_identifier := grant.get("system_identifier"):
+        scope["scope"] = {
+            "environment": spec["environment"],
+            "system_identifier_sha256": digest(system_identifier),
+        }
     return sign(
         key,
         {
@@ -97,5 +103,6 @@ def job_receipt(grant, key, revision, evidence):
                 "evidence_sha256": digest(evidence),
             },
             "run": os.environ["GITHUB_RUN_ID"],
+            **scope,
         },
     )

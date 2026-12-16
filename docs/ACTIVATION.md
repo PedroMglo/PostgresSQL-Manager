@@ -1,8 +1,85 @@
 # Ativação administrativa
 
-O único deployment postgresql parte de main. Mantenha desligadas as variáveis
+Cada deployment PostgreSQL parte da `main` da sua autoridade. Mantenha desligadas as variáveis
 de runtime até autorização explícita de shadow/cutover e confirmação do
 anfitrião. A proteção e os Projects podem ser preparados sem ligação PostgreSQL.
+
+## Código e autoridade
+
+Use um checkout privado do PostgreSQL Manager para a autoridade de cada
+instância. Mantenha no repositório público apenas o código, os schemas e os
+exemplos sintéticos. Na autoridade privada, versionar `policies/authority.json`
+com o seu repositório, `environment`, `instance` e os administradores aprovados.
+Mantenha o catálogo físico, o material TLS e as credenciais nos caminhos privados
+do runner, fora de ambos os checkouts.
+
+A partir do checkout do código na revisão assinada e publicada na `main`, monte
+os workflows da autoridade. Os comandos seguintes preparam ficheiros locais
+para revisão no checkout da autoridade.
+
+~~~sh
+set -eu
+code_sha=$(git -C "$CODE_ROOT" rev-parse HEAD)
+install -d "$AUTHORITY_ROOT/.github/actions/manager-code" "$AUTHORITY_ROOT/.github/workflows" \
+  "$AUTHORITY_ROOT/policies"
+for workflow in approval ci maintenance projects reconcile requests security; do
+  git -C "$CODE_ROOT" show "$code_sha:.github/workflows/$workflow.yml" > \
+    "$AUTHORITY_ROOT/.github/workflows/$workflow.yml"
+done
+git -C "$CODE_ROOT" show "$code_sha:.github/actions/manager-code/action.yml" > \
+  "$AUTHORITY_ROOT/.github/actions/manager-code/action.yml"
+git -C "$CODE_ROOT" show "$code_sha:templates/approved-operation.workflow.yml" > \
+  "$AUTHORITY_ROOT/.github/workflows/approved-operation.yml"
+printf '%s\n' "$code_sha" > "$AUTHORITY_ROOT/policies/manager-code.sha"
+~~~
+
+Defina `.github/CODEOWNERS` com os revisores autorizados e valide a política e
+os ficheiros antes de abrir o PR privado.
+
+~~~sh
+PGMANAGER_AUTHORITY_ROOT="$AUTHORITY_ROOT" "$PGMANAGER_PYTHON" -IB \
+  "$CODE_ROOT/postgresctl" admin validate
+~~~
+
+Os workflows verificam a assinatura do SHA do código e a sua inclusão na
+`main` protegida do Manager. O CI da autoridade compara os workflows com os
+blobs Git desse SHA. No runner dedicado, defina `PGMANAGER_CODE_ROOT` no serviço
+com o caminho absoluto para o código fixado. Mantenha esse checkout separado,
+sem alterações nem ficheiros ignorados, e o venv fora dele. Reveja o SHA e os
+workflows em conjunto a cada atualização. Após validação em DEV, prepare a
+mesma revisão de código na autoridade da outra instância e valide as respetivas
+proteções, runner e credenciais antes de pedir a promoção.
+
+Na autoridade privada separada, `POSTGRES_AUTHORITY_SELF_HOSTED_CI_ENABLED=true`
+encaminha `quality` e `secrets` em pushes a branches e em PRs da própria
+autoridade para `main`. Assim, o primeiro PR produz os checks obrigatórios
+mesmo antes de instalar os workflows em `main`. Confirme os resultados no
+PR do SHA revisto. O workflow de proveniência usa o mesmo CI privado quando
+se executa a partir da `main` protegida após um PR interno. Os três workflows
+também admitem execução manual depois de instalados na branch predefinida.
+O GitHub não usa execuções manuais para satisfazer os checks obrigatórios do
+PR. O repositório público, os PRs de forks e outras execuções automáticas
+continuam a usar runners hospedados pelo GitHub.
+
+Registe os runners Linux x64 dedicados a esse repositório com a label
+`postgresql-authority-ci`. Prepare um ambiente novo por job, com Git,
+GitHub CLI, jq, curl e suporte a Python 3.12. Mantenha o CI isolado dos
+endpoints PostgreSQL, do socket Docker, dos diretórios de custódia PKI e das
+credenciais operacionais. A configuração, o catálogo e a chave de recibos
+ficam no executor PostgreSQL de `main`, identificado pela label
+`postgresql-manager`. Antes de promover, confirme que os checks privados
+recebem um runner de CI e que os jobs operacionais preservam o seu executor.
+
+Na autoridade privada separada, registe os runners efémeros de descoberta
+com a label `postgresql-authority-requests` e confirme a sua disponibilidade
+antes de definir `POSTGRES_AUTHORITY_SELF_HOSTED_REQUESTS_ENABLED=true`. O
+workflow **PostgreSQL requests** executa a partir da `main` protegida e usa
+as credenciais de leitura de origem e da App previstas no fluxo de pedidos.
+O runner recebe apenas os acessos GitHub desse workflow. Mantenha-o isolado
+dos endpoints PostgreSQL e da custódia PKI. Confirme no job o SHA da
+autoridade e o issue gerado para a origem autorizada. Os runners de validação
+`postgresql-authority-ci` e de operação `postgresql-manager` mantêm as
+labels próprias.
 
 ## GitHub
 
@@ -19,16 +96,16 @@ anfitrião. A proteção e os Projects podem ser preparados sem ligação Postgr
 
    ~~~sh
    jq '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) |= map(select(.context != "approval"))' policies/main-ruleset.json > /tmp/postgresql-manager-main-bootstrap.json
-   gh api -X POST repos/PedroMglo/PostgresSQL-Manager/rulesets --input /tmp/postgresql-manager-main-bootstrap.json
+   gh api -X POST "repos/$AUTHORITY_REPOSITORY/rulesets" --input /tmp/postgresql-manager-main-bootstrap.json
    # Depois de o PR inicial chegar à main, use o ID do mesmo ruleset.
-   gh api -X PUT "repos/PedroMglo/PostgresSQL-Manager/rulesets/$RULESET_ID" --input policies/main-ruleset.json
+   gh api -X PUT "repos/$AUTHORITY_REPOSITORY/rulesets/$RULESET_ID" --input policies/main-ruleset.json
    ~~~
 2. Confirme scope refs/heads/main, revisão independente, CODEOWNERS, assinaturas, checks
    atualizados da GitHub Actions e ausência de bypass. Garanta um segundo revisor
    elegível e ajuste CODEOWNERS para o grupo de manutenção quando aplicável.
    Verifique `gh api repos/PedroMglo/PostgresSQL-Manager/rules/branches/main`
    e protected: true em `gh api repos/PedroMglo/PostgresSQL-Manager/branches/main`.
-3. Configure uma GitHub App privada instalada apenas no PostgresSQL-Manager,
+3. Configure uma GitHub App privada instalada no repositório privado de autoridade,
    com Contents write e Pull requests write. Em Settings → Secrets and variables
    → Actions, registe `POSTGRES_DECISION_APP_ID` nas variáveis do repositório e
    `POSTGRES_DECISION_APP_PRIVATE_KEY` nos secrets do repositório. A main
@@ -73,6 +150,12 @@ O workflow de descoberta utiliza acesso de leitura e os PRs de decisão continua
 a exigir autorização no PostgreSQL Manager.
 
 ## Anfitrião privado
+
+A ativação dos consumidores com nomes físicos explícitos usa a autoridade
+privada e protegida do PostgreSQL Manager. A configuração do ambiente, o
+`catalog_scope` e a emissão de pedidos seguem o [catálogo](../catalog/README.md).
+Antes de habilitar o reconciliador, confirme os hashes autorizados, a ausência
+de colisões e a correspondência entre catálogo, runner e instância.
 
 1. Registe um runner Linux dedicado ao repositório com label postgresql-manager.
    Restrinja os workflows operacionais à main e o environment GitHub postgresql

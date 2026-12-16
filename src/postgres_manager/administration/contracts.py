@@ -118,17 +118,29 @@ def validate(value, kind):
         raise Invalid(f"{kind}: {location}: regra {error.validator}")
 
 
-def request(value):
+def request(value, *, policy=None):
     if not isinstance(value, dict) or value.get("kind") not in KINDS:
         raise Invalid("Tipo de contrato desconhecido")
     kind = value["kind"]
     validate(value, kind)
     spec = value["spec"]
     project = value["project"]
-    names = [spec[k] for k in ("database", "grantee", "creator", "group", "member") if k in spec]
-    if kind in ("database", "role"):
-        names.append(spec["name"])
-    if any(not re.fullmatch(project + r"__[a-z][a-z0-9_]*", name) for name in names):
+    databases = (
+        [spec["name"]] if kind == "database" else [spec["database"]] if "database" in spec else []
+    )
+    roles = [spec[k] for k in ("owner", "grantee", "creator", "group", "member") if k in spec]
+    if kind == "role":
+        roles.append(spec["name"])
+    scope = (policy or {}).get("projects", {}).get(project, {}).get("catalog_scope")
+    if scope is not None:
+        if any(
+            name.startswith("pg_") or name in {"public", "postgres", "template0", "template1"}
+            for name in databases + roles
+        ):
+            raise Invalid("Nome físico reservado")
+        if not set(databases) <= set(scope["databases"]) or not set(roles) <= set(scope["roles"]):
+            raise Invalid("Nome físico fora do âmbito de catálogo do projeto")
+    elif any(not re.fullmatch(project + r"__[a-z][a-z0-9_]*", name) for name in databases + roles):
         raise Invalid("Database e roles exigem o prefixo do projeto")
     if "schema" in spec and (
         spec["schema"].startswith("pg_")
@@ -144,6 +156,8 @@ def request(value):
         raise Invalid("Colunas duplicadas")
     if kind == "membership" and spec["member"] == spec["group"]:
         raise Invalid("Membership reflexivo")
+    if kind == "schema" and "owner" in spec and spec["purpose"] != "consumer":
+        raise Invalid("Owner delegado requer schema consumer")
     if kind == "migration" and not spec["column"]["nullable"]:
         raise Invalid("A migração v1 adiciona apenas coluna nullable")
     if kind == "default_privileges":
@@ -210,7 +224,7 @@ def immediate_requirements(item):
         required.add(("database", s["database"]))
     if kind != "schema" and "schema" in s:
         required.add(("schema", s["database"], s["schema"]))
-    for field in ("grantee", "creator", "group", "member"):
+    for field in ("owner", "grantee", "creator", "group", "member"):
         if field in s:
             required.add(("role", s[field]))
     if kind in ("index", "migration"):
@@ -222,15 +236,17 @@ def expires(item, now):
     return bool(item.get("expires_at") and datetime.fromisoformat(item["expires_at"]) <= now)
 
 
-def plan(items):
+def plan(items, *, policy=None):
     by_key = {}
     by_id = set()
     relations = set()
     for sha, item in items.items():
-        request(item)
+        request(item, policy=policy)
         key = resource_key(item)
-        identity = (item["project"], item["kind"], item["id"])
-        if sha != digest(item) or key in by_key or identity in by_id:
+        identity = (item["project"], item["id"])
+        if identity in by_id:
+            raise Invalid("Identidade de pedido repetida no projeto")
+        if sha != digest(item) or key in by_key:
             raise Invalid("Hash ou identidade em conflito")
         if item["kind"] in {"table", "index"}:
             if key[1:] in relations:
@@ -251,6 +267,12 @@ def plan(items):
         required = immediate_requirements(item)
         if any(by_key.get(key) not in deps for key in required):
             raise Invalid("Dependência física obrigatória em falta")
+        if (
+            kind == "database"
+            and "owner" in s
+            and items[by_key["role", s["owner"]]]["spec"]["login"]
+        ):
+            raise Invalid("Owner da base tem de ser uma role NOLOGIN")
         if kind == "membership":
             if (
                 items[by_key["role", s["group"]]]["spec"]["login"]

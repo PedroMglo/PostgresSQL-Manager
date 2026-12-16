@@ -25,6 +25,33 @@ sem rede, valida o backup cifrado com cópia offsite degradada e compara o
 restauro em container independente. Os testes SQL usam roles representativas de
 escrita dlt/dbt e de leitura. As aplicações dlt e dbt não são dependências da CI.
 
+## Inicializar um cluster PG18 novo
+
+Para um destino aprovado e vazio, prepare a raiz privada do workload e o
+ficheiro `secrets/postgres_password` em modo `0600`. O ponto de montagem
+`data/` deve existir e permitir travessia à conta PostgreSQL do container.
+Cada ambiente usa a sua própria raiz, credencial e armazenamento. Em volumes
+externos, mantenha a validação de identidade de armazenamento antes do Docker.
+Escolha o image ID local do `pgvector` fixado no Compose após verificar o digest.
+
+~~~sh
+POSTGRES_WORKLOAD_ROOT="$DEV_WORKLOAD" ./postgresctl bootstrap-cluster \
+  --bootstrap-environment dev --bootstrap-image "$APPROVED_IMAGE_ID"
+~~~
+
+O bootstrap usa um container efémero sem rede, valida a identidade do diretório
+montado e prepara o cluster num diretório temporário. Só publica `data/18/docker`
+após concluir a inicialização. Uma repetição válida devolve a identidade física
+existente. Um diretório com dados não reconhecidos, uma tentativa interrompida ou
+um destino vinculado ao outro ambiente exige inspeção antes de repetir.
+
+Registe o `system_identifier` no catálogo privado e fixe
+`PGMANAGER_EXPECTED_ENVIRONMENT=dev` no Compose para conferir o ambiente no
+arranque. O estado inicial só admite o acesso local administrativo por socket.
+A configuração revista de TLS, HBA, endpoints e rede antecede a abertura a
+consumidores. Prepare PRD pela mesma via com configuração e autorização próprias.
+O ensaio `tests/bootstrap_cluster_smoke.sh` usa apenas volumes descartáveis.
+
 ## Adoção futura e ligação aos consumidores
 
 1. Recolha inventário privado por postgresctl inventory e security-check com

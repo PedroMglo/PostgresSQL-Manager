@@ -58,6 +58,7 @@
         },
         "name": {
           "enum": [
+            "btree_gist",
             "hstore",
             "pg_trgm",
             "vector"

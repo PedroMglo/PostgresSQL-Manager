@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   maintenance:
-    if: github.ref == 'refs/heads/main' && vars.POSTGRES_MAINTENANCE_ENABLED == 'true'
+    if: github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected && vars.POSTGRES_MAINTENANCE_ENABLED == 'true'
     runs-on: [self-hosted, linux, postgresql-manager]
     environment: postgresql
     timeout-minutes: 90
@@ -21,12 +21,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - id: code
+        uses: ./.github/actions/manager-code
+        with:
+          use-local: 'true'
       - name: Run existing native PostgreSQL operations
         run: |
           umask 077
-          "$PGMANAGER_PYTHON" -m scripts.pgmanager verify-main
+          "$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin verify-main
           test -d "$POSTGRES_OPS_STATE"
-          python3 scripts/postgresctl.py "$OPERATION" --json > "$POSTGRES_OPS_STATE/maintenance-last.private.json"
+          "$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" "$OPERATION" --json > "$POSTGRES_OPS_STATE/maintenance-last.private.json"
         env:
           OPERATION: ${{ inputs.operation }}
           GH_TOKEN: ${{ github.token }}
+          PGMANAGER_AUTHORITY_ROOT: ${{ github.workspace }}
+          PGMANAGER_CODE_ROOT: ${{ steps.code.outputs.root }}
