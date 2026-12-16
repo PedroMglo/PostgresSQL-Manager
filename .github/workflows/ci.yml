@@ -22,3 +22,4 @@ jobs:
       - run: python tests/catalog_smoke.py
       - run: bash tests/sqitch_smoke.sh
       - run: python tests/manager_mtls.py
+      - run: bash tests/federation_smoke.sh --pull
