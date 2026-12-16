@@ -45,7 +45,7 @@ def decision_path(value):
 
 def validate_decision(value, policy):
     validate(value, "decision")
-    item = request(value["request"])
+    item = request(value["request"], policy=policy)
     project = policy["projects"].get(item["project"])
     if (
         not project
@@ -74,12 +74,13 @@ def load_tree(policy):
         if path.name == ".gitkeep":
             continue
         rel = path.relative_to(authority_root()).as_posix()
-        value = request(read(path))
+        value = request(read(path), policy=policy)
         project = policy["projects"].get(value["project"])
         if (
             rel != path_for(value)
             or not project
-            or project != {"repository": policy["repository"], "branch": "main"}
+            or {k: v for k, v in project.items() if k != "catalog_scope"}
+            != {"repository": policy["repository"], "branch": "main"}
         ):
             raise Invalid("Origem local do pedido não registada")
         items[digest(value)] = value
@@ -92,11 +93,11 @@ def load_tree(policy):
         if rel != decision_path(value):
             raise Invalid("Caminho de decisão incompatível")
         decisions[rel] = value
-    verify_decision_graph(decisions)
+    verify_decision_graph(decisions, policy=policy)
     return items, decisions
 
 
-def verify_decision_graph(decisions):
+def verify_decision_graph(decisions, *, policy=None):
     approvals = {i["request_sha256"]: i for i in decisions.values() if i["action"] == "approve"}
     issues = [i["issue"] for i in approvals.values()]
     if len(issues) != len(set(issues)):
@@ -113,7 +114,7 @@ def verify_decision_graph(decisions):
                 raise Invalid("Adoção não referencia exatamente a aprovação")
         if record["action"] == "reject" and sha in approvals:
             raise Invalid("Pedido rejeitado e aprovado simultaneamente")
-    plan({sha: i["request"] for sha, i in approvals.items()})
+    plan({sha: i["request"] for sha, i in approvals.items()}, policy=policy)
 
 
 def immutable_changes(base, head):

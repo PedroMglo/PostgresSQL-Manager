@@ -48,7 +48,8 @@
             "schema",
             "extension",
             "membership",
-            "grant"
+            "grant",
+            "default_privileges"
           ]
         },
         "id": {

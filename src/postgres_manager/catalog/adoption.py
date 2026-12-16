@@ -16,6 +16,8 @@ from .reconcile import collect, plan
 
 
 def adoption_rows(catalog, grant, observed, ledger):
+    if catalog.new_only:
+        raise Blocked("Política do catálogo interdita adoção")
     spec = grant["request"]["spec"]
     instance = catalog.get("instances", spec["instance"])
     if (
