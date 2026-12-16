@@ -9,8 +9,17 @@ Todos os pedidos têm version 1, kind, id, project, operation, depends_on e spec
 O projeto tem 2–20 letras ASCII minúsculas ou dígitos, começando por letra.
 Identificadores SQL têm até 63 caracteres ASCII, começam por letra minúscula e
 aceitam letras minúsculas, dígitos e underscore. Databases e roles têm o prefixo
-`<project>__`. depends_on enumera hashes completos de decisões aprovadas do mesmo
-projeto. A validação combina JSON Schema com regras semânticas.
+`<project>__` no fluxo geral de pedidos da v1. `depends_on` enumera hashes
+completos de decisões aprovadas do mesmo projeto. A validação combina JSON
+Schema com regras semânticas.
+
+Para a arquitetura por domínio, o [mapa de bases e schemas](../catalog/data-mesh.md)
+fixa os nomes aprovados em [ADR #26](https://github.com/PedroMglo/PostgresSQL-Manager/issues/26).
+O manifesto de cada Data Product identifica a base, o schema de publicação e
+as relações. O binding por ambiente vincula cada pedido à instância autorizada,
+à base e à role. Um nome de base comum a DEV e PRD não torna os recibos CONNECT
+intercambiáveis. A criação física com os nomes do mapa depende de suporte
+revisto aos bindings de domínio e das aprovações do fluxo de recursos.
 
 | Kind / operação | Campos spec | Dependências diretas mínimas e política |
 | --- | --- | --- |
