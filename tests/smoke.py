@@ -68,3 +68,6 @@ with tempfile.TemporaryDirectory() as temp:
         subprocess.run(ctl + ["restore-test"], env=env, check=True)
     finally:
         docker("rm", "-f", name)
+
+subprocess.run([sys.executable, ROOT / "tests/compose_profiles.py"], check=True, timeout=60)
+subprocess.run(["bash", ROOT / "tests/mesh_recovery_smoke.sh"], check=True, timeout=240)
