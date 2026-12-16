@@ -70,6 +70,17 @@ ficam no executor PostgreSQL de `main`, identificado pela label
 `postgresql-manager`. Antes de promover, confirme que os checks privados
 recebem um runner de CI e que os jobs operacionais preservam o seu executor.
 
+Na autoridade privada separada, registe os runners efémeros de descoberta
+com a label `postgresql-authority-requests` e confirme a sua disponibilidade
+antes de definir `POSTGRES_AUTHORITY_SELF_HOSTED_REQUESTS_ENABLED=true`. O
+workflow **PostgreSQL requests** executa a partir da `main` protegida e usa
+as credenciais de leitura de origem e da App previstas no fluxo de pedidos.
+O runner recebe apenas os acessos GitHub desse workflow. Mantenha-o isolado
+dos endpoints PostgreSQL e da custódia PKI. Confirme no job o SHA da
+autoridade e o issue gerado para a origem autorizada. Os runners de validação
+`postgresql-authority-ci` e de operação `postgresql-manager` mantêm as
+labels próprias.
+
 ## GitHub
 
 1. Prepare um ruleset inicial de main a partir de
