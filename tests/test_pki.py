@@ -52,6 +52,11 @@ class CertificateLifecycle(unittest.TestCase):
                 "client.csr",
             )
             csr = ca / "client.csr"
+            with self.assertRaisesRegex(ValueError, "CA mudou"):
+                issue(ca, csr, "fixture", days=5, expected_ca="a" * 64)
+            with self.assertRaisesRegex(ValueError, "CSR mudou"):
+                issue(ca, csr, "fixture", days=5, expected_csr="b" * 64)
+            self.assertEqual(list((ca / "issued").iterdir()), [])
             old, proof = issue(ca, csr, "fixture", days=5)
             new, rotated = issue(ca, csr, "fixture", days=5)
             self.assertNotEqual(proof["serial"], rotated["serial"])

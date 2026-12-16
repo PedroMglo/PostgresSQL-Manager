@@ -4,10 +4,12 @@ import contextlib
 import fcntl
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ..operations.backup import sha256
 from ..operations.state import private_dir
 from ..settings import ROOT
 
@@ -97,11 +99,21 @@ def authority_lock(directory):
         yield directory
 
 
-def issue(directory, csr, role, *, days=30):
+def issue(directory, csr, role, *, days=30, expected_ca=None, expected_csr=None):
     """Emite um novo serial sem instalar o certificado nem revogar o anterior."""
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", role) or not 1 <= days <= 90:
         raise ValueError("Role ou validade não permitida")
     with authority_lock(directory) as ca, TemporaryDirectory(dir=ca) as work:
+        ca_certificate = ca / "ca.crt"
+        if (
+            expected_ca
+            and inspect(ca_certificate, ca_certificate, horizon=0)["sha256"] != expected_ca
+        ):
+            raise ValueError("A CA mudou antes da emissão")
+        reviewed = Path(work) / "request.csr"
+        shutil.copyfile(csr.resolve(strict=True), reviewed)
+        if expected_csr and sha256(reviewed) != expected_csr:
+            raise ValueError("O CSR mudou antes da emissão")
         candidate = Path(work) / "candidate.pem"
         openssl(
             "ca",
@@ -109,7 +121,7 @@ def issue(directory, csr, role, *, days=30):
             "-config",
             str(CLIENT_CA),
             "-in",
-            str(csr.resolve(strict=True)),
+            str(reviewed),
             "-out",
             str(candidate),
             "-subj",
@@ -130,10 +142,18 @@ def issue(directory, csr, role, *, days=30):
         return final, proof
 
 
-def revoke(directory, certificate, expected_sha256):
+def revoke(directory, certificate, expected_sha256, *, expected_ca=None):
     """Regista revogação por fingerprint e gera uma CRL recuperável após falha."""
     with authority_lock(directory) as ca, TemporaryDirectory(dir=ca) as work:
-        certificate = certificate.resolve(strict=True)
+        ca_certificate = ca / "ca.crt"
+        if (
+            expected_ca
+            and inspect(ca_certificate, ca_certificate, horizon=0)["sha256"] != expected_ca
+        ):
+            raise ValueError("A CA mudou antes da revogação")
+        reviewed = Path(work) / "certificate.pem"
+        shutil.copyfile(certificate.resolve(strict=True), reviewed)
+        certificate = reviewed
         proof = inspect(certificate, ca / "ca.crt")
         if proof["sha256"] != expected_sha256:
             raise ValueError("Fingerprint diferente da revogação aprovada")
