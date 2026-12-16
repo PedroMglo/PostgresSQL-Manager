@@ -50,6 +50,37 @@ workflows em conjunto a cada atualização. Após validação em DEV, prepare a
 mesma revisão de código na autoridade da outra instância e valide as respetivas
 proteções, runner e credenciais antes de pedir a promoção.
 
+Na autoridade privada separada, `POSTGRES_AUTHORITY_SELF_HOSTED_CI_ENABLED=true`
+encaminha `quality` e `secrets` em pushes a branches e em PRs da própria
+autoridade para `main`. Assim, o primeiro PR produz os checks obrigatórios
+mesmo antes de instalar os workflows em `main`. Confirme os resultados no
+PR do SHA revisto. O workflow de proveniência usa o mesmo CI privado quando
+se executa a partir da `main` protegida após um PR interno. Os três workflows
+também admitem execução manual depois de instalados na branch predefinida.
+O GitHub não usa execuções manuais para satisfazer os checks obrigatórios do
+PR. O repositório público, os PRs de forks e outras execuções automáticas
+continuam a usar runners hospedados pelo GitHub.
+
+Registe os runners Linux x64 dedicados a esse repositório com a label
+`postgresql-authority-ci`. Prepare um ambiente novo por job, com Git,
+GitHub CLI, jq, curl e suporte a Python 3.12. Mantenha o CI isolado dos
+endpoints PostgreSQL, do socket Docker, dos diretórios de custódia PKI e das
+credenciais operacionais. A configuração, o catálogo e a chave de recibos
+ficam no executor PostgreSQL de `main`, identificado pela label
+`postgresql-manager`. Antes de promover, confirme que os checks privados
+recebem um runner de CI e que os jobs operacionais preservam o seu executor.
+
+Na autoridade privada separada, registe os runners efémeros de descoberta
+com a label `postgresql-authority-requests` e confirme a sua disponibilidade
+antes de definir `POSTGRES_AUTHORITY_SELF_HOSTED_REQUESTS_ENABLED=true`. O
+workflow **PostgreSQL requests** executa a partir da `main` protegida e usa
+as credenciais de leitura de origem e da App previstas no fluxo de pedidos.
+O runner recebe apenas os acessos GitHub desse workflow. Mantenha-o isolado
+dos endpoints PostgreSQL e da custódia PKI. Confirme no job o SHA da
+autoridade e o issue gerado para a origem autorizada. Os runners de validação
+`postgresql-authority-ci` e de operação `postgresql-manager` mantêm as
+labels próprias.
+
 ## GitHub
 
 1. Prepare um ruleset inicial de main a partir de

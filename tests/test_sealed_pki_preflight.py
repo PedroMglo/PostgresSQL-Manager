@@ -14,7 +14,7 @@ from postgres_manager.operations.backup import sha256
 from postgres_manager.security.pki import inspect, openssl
 from postgres_manager.security.preflight import preflight_sealed_security
 from postgres_manager.security.requests import client_ca_directory, security_binding
-from postgres_manager.security.sealed_execution import stage_sealed_security
+from postgres_manager.security.sealed_execution import execute_sealed_security
 
 
 class PkiPreflight(unittest.TestCase):
@@ -141,6 +141,7 @@ class PkiPreflight(unittest.TestCase):
                 "policy_sha256": digest(policy),
             }
             main_sha, source_sha = "b" * 40, "c" * 40
+            code_sha = "a" * 40
             source_request = json.dumps(item).encode()
             private_sha = "d" * 40
             native_sha = digest(item)
@@ -241,40 +242,73 @@ class PkiPreflight(unittest.TestCase):
                 }
                 sealed = "postgres_manager.security.sealed_execution"
                 journal = inbox / f"{native_sha}.json"
+                checkout = work / "authority"
+                checkout.mkdir()
+                packet = {"version": 1, "envelope": envelope, "source_sha": source_sha, "issue": 51}
+                packet_path = work / "packet.json"
+                packet_path.write_text(json.dumps(packet))
+                packet_path.chmod(0o600)
+                packet_sha = digest(packet)
+
+                def execute(path=packet_path, sha=packet_sha):
+                    return execute_sealed_security(api, policy, path, main_sha, sha)
+
                 with (
                     patch.dict("os.environ", runtime),
-                    patch(f"{sealed}.authority_root", return_value=work),
+                    patch(f"{sealed}.authority_root", return_value=checkout),
                     patch(f"{sealed}.revision", return_value=private_sha),
                     patch(f"{sealed}.git", return_value=b""),
-                    patch(
-                        f"{sealed}.code_git",
-                        side_effect=lambda command, *_: (
-                            main_sha.encode() if command == "rev-parse" else b""
-                        ),
-                    ),
+                    patch(f"{sealed}.code_git") as git,
+                    patch(f"{sealed}.verify_authority_layout") as layout,
+                    patch(f"{sealed}.verified_commit", return_value=True) as signed,
                     patch(f"{sealed}.main_protection") as protected_tip,
                     patch(f"{sealed}.report") as report,
                 ):
+                    merge_base = ("merge-base", code_sha, main_sha)
+                    git_output = {
+                        ("rev-parse", "HEAD"): code_sha.encode(),
+                        merge_base: b"",
+                        ("status", "--porcelain", "--untracked-files=all", "--ignored"): b"",
+                    }
+                    git.side_effect = lambda *command: git_output[command]
+                    with self.assertRaisesRegex(Invalid, "fora da autoridade"):
+                        execute(checkout / "packet.json")
+                    with self.assertRaisesRegex(Invalid, "digest selecionado"):
+                        execute(sha="0" * 64)
+                    packet_path.chmod(0o640)
+                    with self.assertRaisesRegex(Invalid, "acesso exclusivo"):
+                        execute()
+                    packet_path.chmod(0o600)
                     with (
                         patch.dict("os.environ", {"PGMANAGER_SEALED_SECURITY_ENABLED": "false"}),
                         self.assertRaises(Blocked),
                     ):
-                        stage_sealed_security(api, policy, envelope, main_sha, source_sha, 51)
+                        execute()
+                    with self.assertRaisesRegex(Blocked, "checkouts fixados"):
+                        execute()
+                    git_output[merge_base] = code_sha.encode()
+                    signed.return_value = False
+                    with self.assertRaisesRegex(Blocked, "checkouts fixados"):
+                        execute()
+                    signed.return_value = True
+                    layout.side_effect = Invalid("workflow divergente")
+                    with self.assertRaisesRegex(Invalid, "workflow divergente"):
+                        execute()
+                    layout.side_effect = None
                     self.assertFalse(journal.exists())
                     protected_tip.side_effect = Blocked("main changed before issuing")
                     with self.assertRaisesRegex(Blocked, "before issuing"):
-                        stage_sealed_security(api, policy, envelope, main_sha, source_sha, 51)
+                        execute()
                     self.assertFalse((inbox / f".{native_sha}.lock").exists())
                     protected_tip.side_effect = [None, None, Blocked("main changed after issuing")]
                     with self.assertRaisesRegex(Blocked, "main changed"):
-                        stage_sealed_security(api, policy, envelope, main_sha, source_sha, 51)
+                        execute()
                     self.assertEqual(len(list((ca / "issued").glob("*.pem"))), 1)
                     self.assertNotIn("receipt", read(journal))
                     report.assert_not_called()
                     protected_tip.side_effect = None
-                    self.assertEqual(
-                        stage_sealed_security(api, policy, envelope, main_sha, source_sha, 51), 0
-                    )
+                    self.assertEqual(execute(), 0)
+                    git.assert_any_call("merge-base", code_sha, main_sha)
                     payload = read(journal)["receipt"]["payload"]
                     self.assertEqual(payload["decision_commit"], "e" * 40)
                     self.assertEqual(
