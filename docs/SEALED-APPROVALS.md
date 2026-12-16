@@ -60,7 +60,13 @@ Manager. A operação compara o pedido com o ficheiro na origem privada e com
 as referências do catálogo, a instância, o certificado público da CA e o
 fingerprint do CSR ou do certificado anterior. O SHA da origem tem de ser
 alcançável pela branch registada na política privada. Os diretórios indicados
-por `PGMANAGER_PKI_STATE` e `PGMANAGER_CLIENT_CA_ROOT` já devem existir.
+por `PGMANAGER_PKI_STATE` e `PGMANAGER_CLIENT_CA_ROOT/<instância>` já devem existir.
+Se uma autoridade existente estiver em custódia noutro diretório, declare
+`client_ca_directory` no registo da instância do catálogo privado. O caminho
+absoluto efetivo fica vinculado ao digest do catálogo no pedido aprovado e
+deve apontar diretamente ao emissor, livre de links simbólicos. O certificado
+da CA continua a ser validado pelo fingerprint do pedido. A resolução do
+diretório não cria o ledger OpenSSL nem move chaves.
 
 Para contas com um grant `CONNECT` gerido pelo PostgreSQL Manager, use
 `binding_kind: "connect"` e indique o ID do grant em `binding`. O catálogo
