@@ -32,6 +32,7 @@ from .github import (
     proposal,
     publish,
     report,
+    require_private_catalog_authority,
     validate_origin,
 )
 from .postgres import Blocked, Postgres
@@ -70,7 +71,7 @@ def check_pull(api, policy, number, expected_head):
     if origin != repo:
         raise Invalid("PR de decisão deve originar no repositório administrativo")
     files = validate_candidate(api, policy, number, pull["head"]["sha"], decisions, base)
-    verify_decision_graph(base | files)
+    verify_decision_graph(base | files, policy=policy)
     current = api.get(f"repos/{repo}/pulls/{number}")
     if current["head"]["sha"] != expected_head or current["base"]["ref"] != "main":
         raise Invalid("PR mudou durante a validação")
@@ -196,6 +197,7 @@ def deploy(api, policy, snapshot):
         or os.environ.get("PGMANAGER_ENABLED") != "true"
     ):
         raise Blocked("Execução operacional requer opt-in e snapshot de main")
+    require_private_catalog_authority(api, policy)
     approvals, withdrawals, rejections = verify_authority_snapshot(api, policy, snapshot)
     approvals = {
         sha: grant for sha, grant in approvals.items() if grant["request"]["kind"] not in DEDICATED
@@ -229,21 +231,20 @@ def deploy(api, policy, snapshot):
         ):
             raise Blocked("A ligação operacional exige socket Unix explícito ou TLS verify-full")
         expected_system = os.environ["PGMANAGER_SYSTEM_IDENTIFIER"]
+        expected_role = None
         if "environment" in policy:
             from postgres_manager.catalog import Catalog
+            from postgres_manager.catalog.provisioning import authorize_provisioning
             from postgres_manager.operations.authority import private_input
 
             catalog = Catalog(
                 read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024)
             )
-            instance = catalog.get("instances", policy["instance"])
-            if (
-                instance["environment"] != policy["environment"]
-                or instance["system_identifier"] != expected_system
-            ):
-                raise Blocked("Política, catálogo e identidade física não coincidem")
+            if catalog.new_only and api.get(f"repos/{repo}").get("visibility") != "private":
+                raise Blocked("Catálogo new-only requer autoridade privada")
+            expected_role = authorize_provisioning(catalog, policy, approvals, expected_system)
         guard()
-        postgres = Postgres(dsn, expected_system)
+        postgres = Postgres(dsn, expected_system, expected_role=expected_role)
         try:
             states = reconcile(
                 postgres,
@@ -251,6 +252,7 @@ def deploy(api, policy, snapshot):
                 withdrawals,
                 guard,
                 allow_adoption=os.environ.get("PGMANAGER_ADOPTION_ENABLED") == "true",
+                policy=policy,
             )
         finally:
             postgres.close()

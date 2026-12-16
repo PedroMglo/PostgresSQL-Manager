@@ -74,6 +74,12 @@ a exigir autorização no PostgreSQL Manager.
 
 ## Anfitrião privado
 
+A ativação dos consumidores com nomes físicos explícitos usa a autoridade
+privada e protegida do PostgreSQL Manager. A configuração do ambiente, o
+`catalog_scope` e a emissão de pedidos seguem o [catálogo](../catalog/README.md).
+Antes de habilitar o reconciliador, confirme os hashes autorizados, a ausência
+de colisões e a correspondência entre catálogo, runner e instância.
+
 1. Registe um runner Linux dedicado ao repositório com label postgresql-manager.
    Restrinja os workflows operacionais à main e o environment GitHub postgresql
    à branch protegida. O runner operacional só serve os workflows de main.

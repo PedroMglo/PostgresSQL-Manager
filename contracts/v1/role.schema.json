@@ -52,6 +52,11 @@
         },
         "login": {
           "type": "boolean"
+        },
+        "connection_limit": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 500
         }
       }
     }

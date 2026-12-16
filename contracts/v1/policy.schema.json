@@ -59,6 +59,28 @@
             "type": "string",
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_/-]{0,99}(?![\\s\\S])"
           },
+          "catalog_scope": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project", "databases", "roles"],
+            "properties": {
+              "project": {"$ref": "control-plane-common.schema.json#/$defs/id"},
+              "databases": {
+                "type": "array",
+                "items": {"$ref": "control-plane-common.schema.json#/$defs/identifier"},
+                "uniqueItems": true,
+                "minItems": 1,
+                "maxItems": 64
+              },
+              "roles": {
+                "type": "array",
+                "items": {"$ref": "control-plane-common.schema.json#/$defs/identifier"},
+                "uniqueItems": true,
+                "minItems": 1,
+                "maxItems": 128
+              }
+            }
+          },
           "airflow_deployment": {
             "type": "object",
             "additionalProperties": false,
