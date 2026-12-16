@@ -61,3 +61,66 @@ O [modelo de workflow](../templates/approved-operation.workflow.yml) destina-se
 ao repositório privado. Configure `PGMANAGER_CODE_ROOT` como checkout do código
 do Manager validado e fixado pelo operador, separado da revisão administrativa.
 O grupo de concorrência é o mesmo do provisionamento nesse repositório.
+
+## Auditoria dos domínios
+
+O plano [domain-audit](domain-audit/sqitch.plan) é a release do Manager para
+o schema `audit` de uma base de domínio. Use o mesmo fluxo de aprovação e
+promoção SQL. O catálogo privado vincula a role Sqitch a `audit` e ao seu
+registry. Registe a mesma revisão e tag para o ensaio DEV e a futura promoção.
+Prepare os valores de `audit.environment_binding` e
+`audit.inventory_scope` numa alteração administrativa revista. A primeira
+tabela tem uma única linha obrigatória antes de qualquer escrita em
+`audit.execution`. A segunda inclui apenas relações aprovadas. Ambas
+pertencem ao Manager. A release preserva o histórico e recusa um revert
+que eliminaria bindings ou recibos existentes.
+
+| Relação | Identidade e semântica |
+| --- | --- |
+| `execution` | Uma tentativa por projeto, DAG, hash do run, tarefa e índice de mapeamento. Fixa ambiente, SHA do bundle e o UUID OpenLineage observado quando disponível. |
+| `source_check` | Uma verificação por tentativa e fonte. Distingue mudança, verificação sem mudança, ausência de dados, falta de acesso, falha e skip. |
+| `dataset_load` | Uma tentativa de escrita por operação. A chave de operação admite um único recibo committed em todos os retries. Um recibo compensatório refere o anterior do mesmo dataset. |
+| `partition_load` | Uma partição ou janela de um lote committed. Janela lógica usa limites absolutos ordenados. |
+| `quality_result` | Uma verificação por tentativa, dataset, regra, versão e eventual partição. Um aggregate que autoriza publicação carrega os hashes exatos do input e transformação. |
+| `product_publication` | Uma publicação validada para a combinação produto, versão, dataset, input e transformação. A referência de Asset só é admitida na publicação efetiva. |
+
+Conceda ao writer `USAGE` no schema e `INSERT` apenas nas relações de
+execução e recibos que usa. Permissões de consulta permanecem independentes
+e limitadas a relações ou vistas aprovadas. A aplicação deve confirmar
+replays contra um recibo autorizado quando precisar distinguir uma
+repetição legítima de uma chave reutilizada. Para escritas atómicas na mesma
+base, inserir o recibo committed na mesma transação que altera o dataset.
+`committed_at` identifica a operação confirmada pelo commit dessa transação.
+Falhas duráveis são escritas após o rollback, com nova tentativa e estado
+apropriado. Usuários de runtime recebem escrita append-only. Cada célula de
+contagem representa uma medição explícita, incluindo zero. Campos sem
+medição ficam nulos. O envio do Asset ao Airflow ocorre após commit e segue
+a reconciliação de publicação do standard de consumidores.
+
+Use IDs técnicos aprovados, hashes de revisões, hashes de watermarks e
+códigos de erro do enum. Para correlacionar uma execução, derive SHA-256
+dos bytes UTF-8 do run ID Airflow; conserve o identificador original no
+orquestrador. Recibos de entrega existentes continuam a reger a sequência e
+o replay por consumidor. Por exemplo, a sequência e `receipt_id` de
+Telemetry permanecem no feed versionado. A auditoria pode referir o hash
+desse recibo ou reutilizar a respetiva identidade da operação sem duplicar
+o histórico do feed. As políticas de retenção seguem aprovação por domínio.
+
+A coleção de inventário usa `pg_catalog` e privilegia a visibilidade do
+invocador. Uma relação só aparece quando consta do allowlist, com USAGE no
+schema e SELECT na tabela. As vistas não contêm definições de expressões,
+cláusulas de constraints, SQL ativo ou metadados de tabelas não autorizadas.
+`v_partition_statistics` exige acesso ao pai e à partição; ao agregar
+volumes, usar só as folhas. `v_storage_usage` mede os objetos físicos e
+mantém os bytes do pai lógico nulos. `v_table_statistics` e
+`v_index_statistics` mostram estimativas e contadores acumulados, com o
+reset conhecido ao nível da base. Resets individuais podem alterar os
+contadores independentemente desse instante.
+
+`v_source_status` e `v_product_publications` são interfaces de consulta
+redigidas. A primeira mantém última verificação, alteração e verificação
+bem-sucedida distintas. A segunda preserva estados e tempos de publicação.
+Freshness requer a política de cada produto. A federação posterior depende
+da validação do #28. O smoke Sqitch exercita a release em clusters
+descartáveis de DEV e PRD e verifica a ausência de scans de tabelas de
+negócio com planos reais das vistas de inventário.
