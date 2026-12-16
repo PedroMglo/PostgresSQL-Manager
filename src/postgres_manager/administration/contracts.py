@@ -243,8 +243,10 @@ def plan(items, *, policy=None):
     for sha, item in items.items():
         request(item, policy=policy)
         key = resource_key(item)
-        identity = (item["project"], item["kind"], item["id"])
-        if sha != digest(item) or key in by_key or identity in by_id:
+        identity = (item["project"], item["id"])
+        if identity in by_id:
+            raise Invalid("Identidade de pedido repetida no projeto")
+        if sha != digest(item) or key in by_key:
             raise Invalid("Hash ou identidade em conflito")
         if item["kind"] in {"table", "index"}:
             if key[1:] in relations:

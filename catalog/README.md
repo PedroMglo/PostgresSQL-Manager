@@ -50,7 +50,11 @@ os nomes do projeto nessa instância. A política antiga continua a aplicar a
 convenção `project__nome` aos projetos sem esse âmbito.
 
 `provisioning-requests` produz os pedidos v1 e as dependências por hash para a
-origem do consumidor registada no Manager. O reconciliador compara esse conjunto
+origem do consumidor registada no Manager. Os IDs normalizados têm de ser
+únicos no projeto, porque todos os tipos partilham a mesma pasta de pedidos.
+Use IDs de catálogo distintos para uma role e um schema que têm o mesmo nome
+lógico. Os seus nomes físicos mantêm-se nos campos `name`.
+O reconciliador compara esse conjunto
 com as aprovações protegidas, a origem e o catálogo privado antes de abrir a
 ligação de escrita. Um catálogo `new-only` recusa adoção e considera colisão um
 recurso sem recibo nativo correspondente. A execução verifica a identidade

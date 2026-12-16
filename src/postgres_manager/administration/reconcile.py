@@ -1,11 +1,16 @@
 """Convergência por decisão imutável, dependências e observação nativa."""
 
+import os
 from datetime import datetime, timezone
+from pathlib import Path
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 from .contracts import expires, plan
-from .postgres import Blocked, Drift
+from .github import report
+from .postgres import Blocked, Drift, Postgres
+from .receipts import payload, preflight_key, sign
 
 
 def reconcile(
@@ -72,3 +77,67 @@ def reconcile(
                 "sqlstate": error.sqlstate,
             }
     return states
+
+
+def reconcile_and_report(
+    api,
+    policy,
+    approvals,
+    withdrawals,
+    guard,
+    revision,
+    *,
+    expected_role=None,
+    allow_adoption=False,
+):
+    key = Path(os.environ["PGMANAGER_RECEIPT_KEY_FILE"])
+    run = os.environ["GITHUB_RUN_ID"]
+    if not key.is_file() or key.stat().st_mode & 0o077:
+        raise Blocked("A chave de recibos requer ficheiro privado")
+    preflight_key(key)
+    dsn = os.environ["PGMANAGER_DSN"]
+    target = conninfo_to_dict(dsn)
+    host = target.get("host", "")
+    if (
+        not host
+        or "," in host
+        or (not host.startswith("/") and target.get("sslmode") != "verify-full")
+    ):
+        raise Blocked("A ligação operacional exige socket Unix explícito ou TLS verify-full")
+
+    guard()
+    postgres = Postgres(dsn, os.environ["PGMANAGER_SYSTEM_IDENTIFIER"], expected_role=expected_role)
+    try:
+        states = reconcile(
+            postgres, approvals, withdrawals, guard, allow_adoption=allow_adoption, policy=policy
+        )
+    finally:
+        postgres.close()
+    for sha, state in states.items():
+        guard()
+        proof = None
+        if state["status"] == "VERIFIED":
+            now = datetime.now(timezone.utc)
+            if expires(state, now):
+                state = {"status": "BLOCKED", "pre": "EXPIRY", "post": "SKIPPED"}
+                states[sha] = state
+            else:
+                proof = sign(
+                    key,
+                    payload(
+                        sha,
+                        approvals[sha],
+                        state,
+                        policy,
+                        revision,
+                        run,
+                        now,
+                        system_identifier=postgres.system_identifier,
+                    ),
+                )
+        report(api, policy, approvals[sha], state, proof)
+    return states
+
+
+def reconciliation_failed(states):
+    return any(s["status"] in {"FAILED", "DRIFT", "BLOCKED"} for s in states.values())

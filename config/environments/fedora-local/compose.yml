@@ -8,19 +8,33 @@ services:
     # Recusar um volume ausente/vazio; nunca executar initdb neste deployment.
     entrypoint: [/bin/sh, -ec]
     command:
-      - 'test -s "$$PGDATA/global/pg_control" && test "$$(cat "$$PGDATA/PG_VERSION")" = 18 || { echo "Cluster existente PG18 em falta; arranque recusado" >&2; exit 78; }; exec docker-entrypoint.sh postgres'
+      - >-
+        test -s "$$PGDATA/global/pg_control" && test "$$(cat "$$PGDATA/PG_VERSION")" = 18
+        || { echo "Cluster existente PG18 em falta; arranque recusado" >&2; exit 78; };
+        if [ -n "$$PGMANAGER_EXPECTED_ENVIRONMENT" ]; then
+          case "$$PGMANAGER_EXPECTED_ENVIRONMENT" in dev | prd) ;; *) exit 78 ;; esac;
+          test "$$(cat "$$PGDATA/.postgresql-manager-bootstrap")" = "$$PGMANAGER_EXPECTED_ENVIRONMENT" ||
+            { echo "Cluster fora do ambiente autorizado; arranque recusado" >&2; exit 78; };
+        fi;
+        exec docker-entrypoint.sh postgres
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: postgres
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       PGDATA: /var/lib/postgresql/18/docker
+      PGMANAGER_EXPECTED_ENVIRONMENT: ${PGMANAGER_EXPECTED_ENVIRONMENT:-}
     ports: ["127.0.0.1:5432:5432"]
     networks:
       default: {}
       consumers:
         aliases: [postgres.localhost]
     volumes:
-      - ${POSTGRES_WORKLOAD_ROOT:?definir a raiz do workload}/data:/var/lib/postgresql:Z
+      - type: bind
+        source: ${POSTGRES_WORKLOAD_ROOT:?definir a raiz do workload}/data
+        target: /var/lib/postgresql
+        bind:
+          create_host_path: false
+          selinux: Z
     secrets: [postgres_password]
     healthcheck:
       test: [CMD-SHELL, "gosu postgres pg_isready -U postgres -d postgres"]
