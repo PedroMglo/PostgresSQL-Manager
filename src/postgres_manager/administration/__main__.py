@@ -47,6 +47,8 @@ def api_client():
 
 
 def check_pull(api, policy, number, expected_head):
+    from .sealed_approvals import DIRECTORY, MANAGER, check_public_pull
+
     repo = policy["repository"]
     pull = api.get(f"repos/{repo}/pulls/{number}")
     if pull["base"]["ref"] != "main" or pull["head"]["sha"] != expected_head:
@@ -60,6 +62,27 @@ def check_pull(api, policy, number, expected_head):
         if f["filename"].startswith("decisions/")
         or f.get("previous_filename", "").startswith("decisions/")
     ]
+    sealed = [
+        f
+        for f in paths
+        if f["filename"].startswith(DIRECTORY)
+        or f.get("previous_filename", "").startswith(DIRECTORY)
+    ]
+    if sealed:
+        if (
+            repo != MANAGER
+            or len(paths) != len(sealed)
+            or pull["head"]["repo"]["full_name"] != repo
+            or not verified_commit(api, repo, expected_head)
+        ):
+            raise Invalid("A aprovação opaca exige um PR assinado dedicado na autoridade pública")
+        snapshot = revision()
+        main_protection(api, repo, snapshot)
+        check_public_pull(api, snapshot, expected_head, sealed)
+        current = api.get(f"repos/{repo}/pulls/{number}")
+        if current["head"]["sha"] != expected_head or current["base"]["ref"] != "main":
+            raise Invalid("PR de aprovações opacas mudou durante a validação")
+        return
     if not decisions:
         return
     if not verified_commit(api, repo, expected_head):
@@ -327,6 +350,22 @@ def main(argv=None):
     verification.add_argument("public_key")
     verification.add_argument("main_sha")
     verification.add_argument("--environment", choices=("dev", "prd"))
+    for command in ("sealed-commitment", "verify-sealed-request"):
+        sealed = sub.add_parser(command)
+        sealed.add_argument("envelope")
+        sealed.add_argument(
+            "--action",
+            required=True,
+            choices=(
+                "reconcile",
+                "deploy-release",
+                "adopt-catalog",
+                "stage-security",
+                "execute-maintenance",
+            ),
+        )
+        if command == "verify-sealed-request":
+            sealed.add_argument("--main-sha", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
@@ -354,6 +393,22 @@ def main(argv=None):
             print(canonical(verified).decode())
             return 0
         policy = authority()
+        if args.command in ("sealed-commitment", "verify-sealed-request"):
+            from pathlib import Path
+
+            from .sealed_approvals import private_commitment, read_envelope, verify_public_approval
+
+            commitment = private_commitment(
+                read_envelope(Path(args.envelope)),
+                policy,
+                action=args.action,
+                system_identifier=os.environ.get("PGMANAGER_SYSTEM_IDENTIFIER"),
+            )
+            if args.command == "sealed-commitment":
+                print(commitment)
+            else:
+                print_changes(verify_public_approval(api_client(), args.main_sha, commitment))
+            return 0
         if args.command == "validate":
             verify_authority_layout(policy)
             items, decisions = load_tree(policy)
