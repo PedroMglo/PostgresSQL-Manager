@@ -37,15 +37,17 @@ def one(db, query, *params):
     return db.execute(query, params).fetchone()
 
 
-def database_info(db, name):
+def database_info(db, name, owner=None):
     return one(
         db,
         """
-        SELECT d.oid,d.datdba=dba.oid,d.datallowconn,d.datconnlimit,
+        SELECT d.oid,pg_get_userbyid(d.datdba)=coalesce(%s,current_user::text),
+               d.datallowconn,d.datconnlimit,
                NOT EXISTS (SELECT FROM aclexplode(coalesce(d.datacl,acldefault('d',d.datdba)))
                            WHERE grantee=0), pg_encoding_to_char(d.encoding)
-        FROM pg_database d JOIN pg_roles dba ON dba.rolname=current_user WHERE d.datname=%s
+        FROM pg_database d WHERE d.datname=%s
     """,
+        owner,
         name,
     )
 
@@ -62,14 +64,15 @@ def role_info(db, name):
     )
 
 
-def schema_info(db, name):
+def schema_info(db, name, owner=None):
     return one(
         db,
         """
-        SELECT n.oid,r.rolname=current_user,
+        SELECT n.oid,r.rolname=coalesce(%s,current_user::text),
                NOT EXISTS (SELECT FROM aclexplode(n.nspacl) WHERE grantee=0)
         FROM pg_namespace n JOIN pg_roles r ON r.oid=n.nspowner WHERE n.nspname=%s
     """,
+        owner,
         name,
     )
 
@@ -178,14 +181,17 @@ def defaults(db, s):
 
 
 class Postgres:
-    def __init__(self, dsn, expected_system_identifier, maintenance_db="postgres"):
+    def __init__(
+        self, dsn, expected_system_identifier, maintenance_db="postgres", *, expected_role=None
+    ):
         self.dsn = dsn
         self.control = self.connect(maintenance_db)
         try:
-            actual, version, admin = one(
+            actual, version, role, admin = one(
                 self.control,
                 """
                 SELECT system_identifier::text,current_setting('server_version_num')::int,
+                       current_user,
                        (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)
                 FROM pg_control_system()
             """,
@@ -194,6 +200,7 @@ class Postgres:
                 actual != expected_system_identifier
                 or not (180000 <= version < 190000)
                 or not admin
+                or (expected_role is not None and role != expected_role)
             ):
                 raise Blocked("Identidade, major PostgreSQL ou autoridade incompatível")
             self.system_identifier = actual
@@ -270,8 +277,6 @@ class Postgres:
     ):
         kind = item["kind"]
         s = item["spec"]
-        if kind == "database":
-            return self.database(sha, s, guard, adoption, allow_adoption)
         for dep in item["depends_on"]:
             value = items[dep]
             if value["kind"] not in ("database", "role"):
@@ -285,6 +290,8 @@ class Postgres:
             )
             if not observed or expected != (observed[0],):
                 raise Blocked("OID de Database ou Role dependente divergiu do registo")
+        if kind == "database":
+            return self.database(sha, s, guard, adoption, allow_adoption)
         if "database" not in s or (kind == "access" and s["target"] == "database"):
             return self.transaction(
                 self.control, sha, item, items, retire, guard, adoption, allow_adoption
@@ -301,7 +308,8 @@ class Postgres:
     def database(self, sha, s, guard, adoption, allow_adoption):
         db = self.control
         name = s["name"]
-        current = database_info(db, name)
+        owner = s.get("owner")
+        current = database_info(db, name, owner)
         recorded = one(db, "SELECT oid FROM manager_internal.effects WHERE sha=%s", sha)
         if recorded:
             expected = (recorded[0], True, True, s["connection_limit"], True, "UTF8")
@@ -313,7 +321,7 @@ class Postgres:
             if current[1:] != expected_shape:
                 raise Drift("PRE Database preexistente diverge do contrato")
             with db.transaction():
-                if database_info(db, name) != current:
+                if database_info(db, name, owner) != current:
                     raise Drift("POST Database mudou durante adoção")
                 return self.record_adoption(db, sha, current[0], adoption, guard, allow_adoption)
         if adoption is not None:
@@ -341,7 +349,9 @@ class Postgres:
             command(db, "REVOKE ALL ON DATABASE {} FROM PUBLIC", ident(stage))
             command(db, "ALTER DATABASE {} RENAME TO {}", ident(stage), ident(name))
             command(db, "ALTER DATABASE {} ALLOW_CONNECTIONS true", ident(name))
-            observation = database_info(db, name)
+            if owner:
+                command(db, "ALTER DATABASE {} OWNER TO {}", ident(name), ident(owner))
+            observation = database_info(db, name, owner)
             if observation != (state[0], True, True, s["connection_limit"], True, "UTF8"):
                 raise Drift("POST Database falhou")
             db.execute(
@@ -428,14 +438,24 @@ def observe(db, item, items, retired, pre=False):
             for other in items.values()
             if other["kind"] == "membership" and other["spec"]["member"] == s["name"]
         }
-        flags = row[1:] == (s["login"], True, False, False, False, False, False, -1, None)
+        flags = row[1:] == (
+            s["login"],
+            True,
+            False,
+            False,
+            False,
+            False,
+            False,
+            s.get("connection_limit", -1),
+            None,
+        )
         edges = all(
             group in authorized and (admin, inherit, set_) == (False, True, False)
             for group, admin, inherit, set_ in memberships
         )
         return row[0], flags and edges
     if kind == "schema":
-        row = schema_info(db, s["schema"])
+        row = schema_info(db, s["schema"], s.get("owner"))
         return (row[0], row[1:] == (True, True)) if row else (None, False)
     if kind == "membership":
         row = membership(db, s)
@@ -572,12 +592,18 @@ def mutate(db, item, retire):
         case "role":
             command(
                 db,
-                "CREATE ROLE {} {} INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS",
+                "CREATE ROLE {} {} INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT {}",
                 ident(s["name"]),
                 sql.SQL("LOGIN" if s["login"] else "NOLOGIN"),
+                sql.Literal(s.get("connection_limit", -1)),
             )
         case "schema":
-            command(db, "CREATE SCHEMA {}", ident(s["schema"]))
+            if "owner" in s:
+                command(
+                    db, "CREATE SCHEMA {} AUTHORIZATION {}", ident(s["schema"]), ident(s["owner"])
+                )
+            else:
+                command(db, "CREATE SCHEMA {}", ident(s["schema"]))
         case "membership":
             template = (
                 "REVOKE {} FROM {} RESTRICT"

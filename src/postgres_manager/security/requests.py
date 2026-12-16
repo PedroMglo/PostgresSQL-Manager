@@ -27,20 +27,48 @@ def assets(directory, spec):
     return files
 
 
+def security_binding(catalog, instance, spec, repository):
+    if spec.get("binding_kind", "deployment") == "connect":
+        binding = catalog.get("grants", spec["binding"])
+        if binding["privilege"] != "CONNECT" or binding["classification"] != "manager":
+            raise Blocked("A autenticação exige um grant CONNECT gerido pelo Manager")
+    else:
+        binding = catalog.get("bindings", spec["binding"])
+    project = catalog.get("projects", binding["project"])
+    role = catalog.get("roles", binding["role"])
+    if (
+        binding["instance"] != instance["id"]
+        or project["environment"] != instance["environment"]
+        or not role["login"]
+        or project["repository"] != repository
+    ):
+        raise Blocked("Binding de certificado fora do âmbito aprovado")
+    return role
+
+
+def security_material(directory, ca, spec, role):
+    ca_certificate = ca / "ca.crt"
+    if not ca_certificate.is_file() or ca_certificate.is_symlink():
+        raise Blocked("Certificado da CA já confiada indisponível")
+    if inspect(ca_certificate, ca_certificate, horizon=0)["sha256"] != spec["ca_sha256"]:
+        raise Blocked("Fingerprint da CA difere do pedido protegido")
+    files = assets(directory, spec)
+    if previous := files.get("certificate_sha256"):
+        proof = inspect(previous, ca_certificate, horizon=0)
+        if (
+            proof["sha256"] != spec["certificate_sha256"]
+            or proof["subject"] != f"CN={role['name']}"
+        ):
+            raise Blocked("Certificado anterior difere do certificado aprovado")
+    return files
+
+
 def stage_security(api, policy, revision, sha, verify_authority):
     grant, guard, catalog, instance = instance_job(
         api, policy, revision, sha, "security-operation", verify_authority
     )
     spec = grant["request"]["spec"]
-    binding = catalog.get("bindings", spec["binding"])
-    project = catalog.get("projects", binding["project"])
-    role = catalog.get("roles", binding["role"])
-    if (
-        binding["instance"] != instance["id"]
-        or not role["login"]
-        or project["repository"] != grant["source"]["repository"]
-    ):
-        raise Blocked("Binding de certificado fora do âmbito aprovado")
+    role = security_binding(catalog, instance, spec, grant["source"]["repository"])
 
     directory = Path(os.environ["PGMANAGER_PKI_STATE"])
     ca = Path(os.environ["PGMANAGER_CLIENT_CA_ROOT"]) / instance["id"]
@@ -48,17 +76,7 @@ def stage_security(api, policy, revision, sha, verify_authority):
     private_dir(ca)
     key = private_input("PGMANAGER_RECEIPT_KEY_FILE")
     preflight_key(key)
-    if inspect(ca / "ca.crt", ca / "ca.crt")["sha256"] != spec["ca_sha256"]:
-        raise Blocked("Fingerprint da CA difere do pedido protegido")
-    files = assets(directory, spec)
-    previous = files.get("certificate_sha256")
-    if previous:
-        proof = inspect(previous, ca / "ca.crt", horizon=0)
-        if (
-            proof["sha256"] != spec["certificate_sha256"]
-            or proof["subject"] != f"CN={role['name']}"
-        ):
-            raise Blocked("Certificado anterior difere do certificado aprovado")
+    files = security_material(directory, ca, spec, role)
     journal = directory / f"{sha}.json"
     guard()
     if journal.exists():
@@ -70,7 +88,7 @@ def stage_security(api, policy, revision, sha, verify_authority):
     else:
         atomic_json(journal, {"status": "PENDING"})
         if spec["action"] == "revoke":
-            crl = revoke(ca, previous, spec["certificate_sha256"])
+            crl = revoke(ca, files["certificate_sha256"], spec["certificate_sha256"])
             evidence = {"crl_sha256": sha256(crl)}
         else:
             _, evidence = issue(ca, files["csr_sha256"], role["name"])

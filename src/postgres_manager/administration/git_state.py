@@ -7,6 +7,23 @@ from pathlib import Path
 
 from .contracts import ROOT, Invalid, digest, load, plan, read, request, validate
 
+AUTHORITY_FILES = {
+    **{
+        f".github/workflows/{name}.yml": f".github/workflows/{name}.yml"
+        for name in (
+            "approval",
+            "ci",
+            "maintenance",
+            "projects",
+            "reconcile",
+            "requests",
+            "security",
+        )
+    },
+    ".github/actions/manager-code/action.yml": ".github/actions/manager-code/action.yml",
+    ".github/workflows/approved-operation.yml": "templates/approved-operation.workflow.yml",
+}
+
 
 def authority_root():
     configured = os.environ.get("PGMANAGER_AUTHORITY_ROOT")
@@ -23,15 +40,53 @@ def revision():
 
 def local_files(directory):
     root = authority_root() / directory
+    if root.is_symlink():
+        raise Invalid(f"O diretório da autoridade exige um caminho regular em {directory}")
     if not root.is_dir():
         return []
     return sorted(p for p in root.rglob("*") if p.is_file() or p.is_symlink())
 
 
 def authority():
-    policy = read(authority_root() / "policies/authority.json")
+    root = authority_root()
+    path = root / "policies/authority.json"
+    if path.resolve() != path:
+        raise Invalid("A autoridade exige policies/authority.json sem ligações simbólicas")
+    policy = read(path)
     validate(policy, "policy")
     return policy
+
+
+def authority_file(root, relative, limit):
+    path = root / relative
+    if not path.is_file() or path.resolve() != path:
+        raise Invalid(f"A autoridade exige um ficheiro regular em {relative}")
+    with path.open("rb") as stream:
+        return stream.read(limit + 1)
+
+
+def verify_authority_layout(policy):
+    workspace = authority_root()
+    if workspace == ROOT:
+        return
+    if policy.get("environment") not in {"dev", "prd"}:
+        raise Invalid("A autoridade separada exige um ambiente explícito")
+
+    code = ["git", "-C", str(ROOT)]
+    pin = subprocess.check_output([*code, "rev-parse", "HEAD"], timeout=10).strip()
+    if not re.fullmatch(rb"[0-9a-f]{40}", pin) or (
+        authority_file(workspace, "policies/manager-code.sha", 41) != pin + b"\n"
+    ):
+        raise Invalid("A autoridade exige o checkout do Manager no SHA fixado")
+    for destination, source in AUTHORITY_FILES.items():
+        expected = subprocess.check_output([*code, "show", f"{pin.decode()}:{source}"], timeout=10)
+        if authority_file(workspace, destination, len(expected)) != expected:
+            raise Invalid(
+                f"O workflow da autoridade diverge da revisão do Manager em {destination}"
+            )
+    codeowners = authority_file(workspace, ".github/CODEOWNERS", 32768)
+    if len(codeowners) > 32768 or not codeowners.strip():
+        raise Invalid("A autoridade exige CODEOWNERS")
 
 
 def path_for(item):
@@ -45,7 +100,7 @@ def decision_path(value):
 
 def validate_decision(value, policy):
     validate(value, "decision")
-    item = request(value["request"])
+    item = request(value["request"], policy=policy)
     project = policy["projects"].get(item["project"])
     if (
         not project
@@ -74,12 +129,13 @@ def load_tree(policy):
         if path.name == ".gitkeep":
             continue
         rel = path.relative_to(authority_root()).as_posix()
-        value = request(read(path))
+        value = request(read(path), policy=policy)
         project = policy["projects"].get(value["project"])
         if (
             rel != path_for(value)
             or not project
-            or project != {"repository": policy["repository"], "branch": "main"}
+            or {k: v for k, v in project.items() if k != "catalog_scope"}
+            != {"repository": policy["repository"], "branch": "main"}
         ):
             raise Invalid("Origem local do pedido não registada")
         items[digest(value)] = value
@@ -92,11 +148,11 @@ def load_tree(policy):
         if rel != decision_path(value):
             raise Invalid("Caminho de decisão incompatível")
         decisions[rel] = value
-    verify_decision_graph(decisions)
+    verify_decision_graph(decisions, policy=policy)
     return items, decisions
 
 
-def verify_decision_graph(decisions):
+def verify_decision_graph(decisions, *, policy=None):
     approvals = {i["request_sha256"]: i for i in decisions.values() if i["action"] == "approve"}
     issues = [i["issue"] for i in approvals.values()]
     if len(issues) != len(set(issues)):
@@ -113,7 +169,7 @@ def verify_decision_graph(decisions):
                 raise Invalid("Adoção não referencia exatamente a aprovação")
         if record["action"] == "reject" and sha in approvals:
             raise Invalid("Pedido rejeitado e aprovado simultaneamente")
-    plan({sha: i["request"] for sha, i in approvals.items()})
+    plan({sha: i["request"] for sha, i in approvals.items()}, policy=policy)
 
 
 def immutable_changes(base, head):
@@ -161,10 +217,17 @@ def protected_review(api, repo, pull):
         return False
     run = api.get(f"repos/{repo}/actions/runs/{run_url[1]}")
     if (
-        run["event"] != "pull_request_target"
-        or run["path"] != ".github/workflows/approval.yml"
+        run["path"] != ".github/workflows/approval.yml"
         or run["conclusion"] != "success"
         or run["created_at"] > last["created_at"]
+    ):
+        return False
+    if run["event"] != "pull_request_target" and (
+        run["event"] not in {"workflow_run", "workflow_dispatch"}
+        or run.get("head_branch") != "main"
+        or (run.get("head_repository") or {}).get("full_name") != repo
+        or not re.fullmatch(r"[0-9a-f]{40}", run.get("head_sha") or "")
+        or not verified_commit(api, repo, run["head_sha"])
     ):
         return False
     path = f"repos/{repo}/pulls/{pull['number']}/reviews"

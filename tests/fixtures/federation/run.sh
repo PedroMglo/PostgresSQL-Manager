@@ -212,6 +212,24 @@ expect_error 'source outage fails closed' 'database .* is not currently acceptin
 sql -c 'ALTER DATABASE core ALLOW_CONNECTIONS true'
 compare 'query resumes after source returns' "$(consumer_sql "$query")" "$baseline"
 
+sql -d core > /scratch/lock.out 2>/scratch/lock.err <<'SQL' &
+BEGIN;
+LOCK TABLE raw.events IN ACCESS EXCLUSIVE MODE;
+\! touch /scratch/source-locked
+\! timeout 10 bash -c 'until test -f /scratch/source-unlock; do sleep .05; done'
+COMMIT;
+SQL
+lock_session=$!
+timeout 10 bash -c 'until test -f /scratch/source-locked; do sleep .05; done'
+timeout_status=0
+expect_error 'consumer timeout cancels a query waiting at the source' 'ERROR: +57014:' \
+    sql -d federation -c 'SET ROLE consumer' -c 'SET statement_timeout = 500' -c "$query" \
+    || timeout_status=$?
+touch /scratch/source-unlock
+wait "$lock_session"
+[[ $timeout_status == 0 ]]
+compare 'query resumes after source contention clears' "$(consumer_sql "$query")" "$baseline"
+
 FIXTURE_CORE_PASSWORD=$(openssl rand -hex 24)
 sql -v core_reader="$core_reader" <<'SQL'
 \getenv password FIXTURE_CORE_PASSWORD
