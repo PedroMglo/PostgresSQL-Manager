@@ -20,6 +20,7 @@ from .git_state import (
     prove_merge,
     revision,
     verified_commit,
+    verify_authority_layout,
     verify_decision_graph,
 )
 from .github import (
@@ -32,6 +33,7 @@ from .github import (
     proposal,
     publish,
     report,
+    require_private_catalog_authority,
     validate_origin,
 )
 from .postgres import Blocked, Postgres
@@ -45,6 +47,8 @@ def api_client():
 
 
 def check_pull(api, policy, number, expected_head):
+    from .sealed_approvals import DIRECTORY, MANAGER, check_public_pull
+
     repo = policy["repository"]
     pull = api.get(f"repos/{repo}/pulls/{number}")
     if pull["base"]["ref"] != "main" or pull["head"]["sha"] != expected_head:
@@ -58,6 +62,27 @@ def check_pull(api, policy, number, expected_head):
         if f["filename"].startswith("decisions/")
         or f.get("previous_filename", "").startswith("decisions/")
     ]
+    sealed = [
+        f
+        for f in paths
+        if f["filename"].startswith(DIRECTORY)
+        or f.get("previous_filename", "").startswith(DIRECTORY)
+    ]
+    if sealed:
+        if (
+            repo != MANAGER
+            or len(paths) != len(sealed)
+            or pull["head"]["repo"]["full_name"] != repo
+            or not verified_commit(api, repo, expected_head)
+        ):
+            raise Invalid("A aprovação opaca exige um PR assinado dedicado na autoridade pública")
+        snapshot = revision()
+        main_protection(api, repo, snapshot)
+        check_public_pull(api, snapshot, expected_head, sealed)
+        current = api.get(f"repos/{repo}/pulls/{number}")
+        if current["head"]["sha"] != expected_head or current["base"]["ref"] != "main":
+            raise Invalid("PR de aprovações opacas mudou durante a validação")
+        return
     if not decisions:
         return
     if not verified_commit(api, repo, expected_head):
@@ -70,7 +95,7 @@ def check_pull(api, policy, number, expected_head):
     if origin != repo:
         raise Invalid("PR de decisão deve originar no repositório administrativo")
     files = validate_candidate(api, policy, number, pull["head"]["sha"], decisions, base)
-    verify_decision_graph(base | files)
+    verify_decision_graph(base | files, policy=policy)
     current = api.get(f"repos/{repo}/pulls/{number}")
     if current["head"]["sha"] != expected_head or current["base"]["ref"] != "main":
         raise Invalid("PR mudou durante a validação")
@@ -135,8 +160,17 @@ def requests(api, policy, snapshot, issue):
 def verify_authority_snapshot(api, policy, snapshot):
     repo = policy["repository"]
     main_protection(api, repo, snapshot)
+    verify_authority_layout(policy)
     worktree = subprocess.check_output(
-        ["git", "-C", str(authority_root()), "status", "--porcelain", "--untracked-files=no"],
+        [
+            "git",
+            "-C",
+            str(authority_root()),
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ],
         timeout=10,
     )
     if worktree:
@@ -194,8 +228,10 @@ def deploy(api, policy, snapshot):
         or os.environ.get("GITHUB_SHA") != snapshot
         or os.environ.get("GITHUB_REPOSITORY") != policy["repository"]
         or os.environ.get("PGMANAGER_ENABLED") != "true"
+        or api.get(f"repos/{policy['repository']}").get("visibility") != "private"
     ):
         raise Blocked("Execução operacional requer opt-in e snapshot de main")
+    require_private_catalog_authority(api, policy)
     approvals, withdrawals, rejections = verify_authority_snapshot(api, policy, snapshot)
     approvals = {
         sha: grant for sha, grant in approvals.items() if grant["request"]["kind"] not in DEDICATED
@@ -229,21 +265,20 @@ def deploy(api, policy, snapshot):
         ):
             raise Blocked("A ligação operacional exige socket Unix explícito ou TLS verify-full")
         expected_system = os.environ["PGMANAGER_SYSTEM_IDENTIFIER"]
+        expected_role = None
         if "environment" in policy:
             from postgres_manager.catalog import Catalog
+            from postgres_manager.catalog.provisioning import authorize_provisioning
             from postgres_manager.operations.authority import private_input
 
             catalog = Catalog(
                 read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024)
             )
-            instance = catalog.get("instances", policy["instance"])
-            if (
-                instance["environment"] != policy["environment"]
-                or instance["system_identifier"] != expected_system
-            ):
-                raise Blocked("Política, catálogo e identidade física não coincidem")
+            if catalog.new_only and api.get(f"repos/{repo}").get("visibility") != "private":
+                raise Blocked("Catálogo new-only requer autoridade privada")
+            expected_role = authorize_provisioning(catalog, policy, approvals, expected_system)
         guard()
-        postgres = Postgres(dsn, expected_system)
+        postgres = Postgres(dsn, expected_system, expected_role=expected_role)
         try:
             states = reconcile(
                 postgres,
@@ -251,6 +286,7 @@ def deploy(api, policy, snapshot):
                 withdrawals,
                 guard,
                 allow_adoption=os.environ.get("PGMANAGER_ADOPTION_ENABLED") == "true",
+                policy=policy,
             )
         finally:
             postgres.close()
@@ -314,6 +350,26 @@ def main(argv=None):
     verification.add_argument("public_key")
     verification.add_argument("main_sha")
     verification.add_argument("--environment", choices=("dev", "prd"))
+    for command in ("sealed-commitment", "verify-sealed-request"):
+        sealed = sub.add_parser(command)
+        sealed.add_argument("envelope")
+        sealed.add_argument(
+            "--action",
+            required=True,
+            choices=(
+                "reconcile",
+                "deploy-release",
+                "adopt-catalog",
+                "stage-security",
+                "execute-maintenance",
+            ),
+        )
+        if command == "verify-sealed-request":
+            sealed.add_argument("--main-sha", required=True)
+    pkipre = sub.add_parser("preflight-sealed-security")
+    pkipre.add_argument("envelope")
+    pkipre.add_argument("--main-sha", required=True)
+    pkipre.add_argument("--source-sha", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
@@ -341,7 +397,41 @@ def main(argv=None):
             print(canonical(verified).decode())
             return 0
         policy = authority()
+        if args.command == "preflight-sealed-security":
+            from pathlib import Path
+
+            from postgres_manager.security.preflight import preflight_sealed_security
+
+            from .sealed_approvals import read_envelope
+
+            print_changes(
+                preflight_sealed_security(
+                    api_client(),
+                    policy,
+                    read_envelope(Path(args.envelope)),
+                    args.main_sha,
+                    args.source_sha,
+                )
+            )
+            return 0
+        if args.command in ("sealed-commitment", "verify-sealed-request"):
+            from pathlib import Path
+
+            from .sealed_approvals import private_commitment, read_envelope, verify_public_approval
+
+            commitment = private_commitment(
+                read_envelope(Path(args.envelope)),
+                policy,
+                action=args.action,
+                system_identifier=os.environ.get("PGMANAGER_SYSTEM_IDENTIFIER"),
+            )
+            if args.command == "sealed-commitment":
+                print(commitment)
+            else:
+                print_changes(verify_public_approval(api_client(), args.main_sha, commitment))
+            return 0
         if args.command == "validate":
+            verify_authority_layout(policy)
             items, decisions = load_tree(policy)
             if args.base:
                 immutable_changes(args.base, revision())
@@ -349,12 +439,16 @@ def main(argv=None):
             return 0
         api = api_client()
         if args.command == "verify-pr":
+            verify_authority_layout(policy)
             check_pull(api, policy, args.number, args.head)
         elif args.command == "verify-main":
             main_protection(api, policy["repository"], revision())
+            verify_authority_layout(policy)
         elif args.command == "requests":
+            verify_authority_layout(policy)
             requests(api, policy, revision(), args.issue)
         elif args.command == "projects":
+            verify_authority_layout(policy)
             sync_projects(api, GitHub(os.environ.get("PROJECTS_TOKEN")), policy)
         elif args.command == "deploy":
             return deploy(api, policy, revision())

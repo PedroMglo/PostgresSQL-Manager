@@ -126,8 +126,17 @@ def consumer_reader(api, policy, repository):
     return reader
 
 
-def remote_request(api, source):
-    value = request(remote_json(api, source))
+def require_private_catalog_authority(api, policy):
+    scoped = any("catalog_scope" in origin for origin in policy["projects"].values())
+    if scoped and (
+        policy.get("environment") not in {"dev", "prd"}
+        or api.get(f"repos/{policy['repository']}").get("visibility") != "private"
+    ):
+        raise Invalid("Âmbito de catálogo exige autoridade privada e ambiente explícito")
+
+
+def remote_request(api, source, *, policy=None):
+    value = request(remote_json(api, source), policy=policy)
     if source["path"] != path_for(value):
         raise Invalid("Origem e identidade divergem")
     return value
@@ -204,6 +213,8 @@ def selected_airflow_revision(api, policy, reader, origin, tip, snapshots):
 
 def validate_origin(api, value, policy, *, check_branch=True):
     validate_decision(value, policy)
+    if "catalog_scope" in policy["projects"][value["request"]["project"]]:
+        require_private_catalog_authority(api, policy)
     source = value["source"]
     reader = consumer_reader(api, policy, source["repository"])
     if check_branch:
@@ -215,14 +226,16 @@ def validate_origin(api, value, policy, *, check_branch=True):
             if (
                 value["request"]["kind"] in DEDICATED
                 or not pinned
-                or remote_request(reader, source | {"commit": pinned}) != value["request"]
+                or remote_request(reader, source | {"commit": pinned}, policy=policy)
+                != value["request"]
             ):
                 raise Invalid("Pedido fora do manifesto Airflow selecionado")
-    if remote_request(reader, source) != value["request"]:
+    if remote_request(reader, source, policy=policy) != value["request"]:
         raise Invalid("Pedido imutável diverge da decisão")
 
 
 def discover(api, policy):
+    require_private_catalog_authority(api, policy)
     found = {}
     snapshots = {}
     for project, origin in sorted(policy["projects"].items()):
@@ -244,7 +257,7 @@ def discover(api, policy):
             if entry["mode"] != "100644" or "/" in path.removeprefix(prefix):
                 raise Invalid("Pedido tem de ser um ficheiro regular no diretório canónico")
             source = {"repository": repo, "commit": commit, "path": path}
-            value = remote_request(reader, source)
+            value = remote_request(reader, source, policy=policy)
             if "airflow_deployment" in origin and value["kind"] in DEDICATED:
                 raise Invalid("Operação administrativa não pode vir de um deploy Airflow")
             found[digest(value)] = (value, source)

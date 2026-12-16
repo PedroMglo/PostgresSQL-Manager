@@ -1,0 +1,73 @@
+name: Resolve PostgreSQL Manager code
+description: Use the signed release selected by the private authority
+inputs:
+  use-local:
+    description: Verify the checkout already provisioned on the dedicated runner
+    default: 'false'
+outputs:
+  root:
+    description: Absolute path of the PostgreSQL Manager code checkout
+    value: ${{ steps.resolve.outputs.root }}
+  separate:
+    description: Whether the code and authority have separate checkouts
+    value: ${{ steps.resolve.outputs.separate }}
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        MANAGER_REPOSITORY: PedroMglo/PostgresSQL-Manager
+        USE_LOCAL: ${{ inputs.use-local }}
+      run: |
+        set -euo pipefail
+        if [[ "${GITHUB_REPOSITORY,,}" == "${MANAGER_REPOSITORY,,}" ]]; then
+          [[ "$USE_LOCAL" != 'true' ]]
+          printf 'root=%s\nseparate=false\n' "$GITHUB_WORKSPACE" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        jq -e '.repository.private == true' "$GITHUB_EVENT_PATH" >/dev/null
+        pin="$GITHUB_WORKSPACE/policies/manager-code.sha"
+        [[ -f "$pin" && "$(realpath -e -- "$pin")" == "$pin" ]]
+        [[ $(wc -c < "$pin") -eq 41 && $(wc -l < "$pin") -eq 1 ]]
+        read -r ref < "$pin"
+        [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+
+        main_sha=$(gh api "repos/$MANAGER_REPOSITORY/branches/main" \
+          --jq 'select(.protected == true) | .commit.sha')
+        [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]]
+        verified_sha=$(gh api "repos/$MANAGER_REPOSITORY/commits/$ref" \
+          --jq 'select(.commit.verification.verified == true and .commit.verification.reason == "valid") | .sha')
+        [[ "$verified_sha" == "$ref" ]]
+        if [[ "$ref" != "$main_sha" ]]; then
+          merge_base=$(gh api "repos/$MANAGER_REPOSITORY/compare/$ref...$main_sha" --jq '.merge_base_commit.sha')
+          [[ "$merge_base" == "$ref" ]]
+        fi
+
+        if [[ "$USE_LOCAL" == 'true' ]]; then
+          [[ "$PGMANAGER_CODE_ROOT" == /* ]]
+          root=$(realpath -e -- "$PGMANAGER_CODE_ROOT")
+          [[ "$root" == "$PGMANAGER_CODE_ROOT" && "$root" != "$GITHUB_WORKSPACE" ]]
+          [[ "$root" != "$GITHUB_WORKSPACE/"* && "$root" != *$'\n'* && "$root" != *$'\r'* ]]
+          top=$(git --no-optional-locks -C "$root" rev-parse --show-toplevel)
+          head=$(git --no-optional-locks -C "$root" rev-parse HEAD)
+          changes=$(git --no-optional-locks -C "$root" status --porcelain --untracked-files=all --ignored)
+          if [[ "$top" != "$root" || "$head" != "$ref" || -n "$changes" ]]; then
+            echo '::error::O checkout do runner tem de estar limpo e no SHA aprovado do Manager'
+            exit 1
+          fi
+          printf 'root=%s\nseparate=true\n' "$root" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        root="$GITHUB_WORKSPACE/.pgmanager-code"
+        [[ ! -e "$root" && ! -L "$root" ]]
+        printf 'root=%s\nseparate=true\nref=%s\n' "$root" "$ref" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      if: steps.resolve.outputs.separate == 'true' && inputs.use-local != 'true'
+      with:
+        repository: PedroMglo/PostgresSQL-Manager
+        ref: ${{ steps.resolve.outputs.ref }}
+        path: .pgmanager-code
+        persist-credentials: false

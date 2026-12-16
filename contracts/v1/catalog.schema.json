@@ -69,6 +69,9 @@
           },
           "repository": {
             "$ref": "control-plane-common.schema.json#/$defs/repository"
+          },
+          "request_project": {
+            "$ref": "common.schema.json#/$defs/project"
           }
         }
       }
@@ -108,6 +111,11 @@
               "manager",
               "external"
             ]
+          },
+          "connection_limit": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 500
           }
         }
       }
@@ -147,6 +155,11 @@
               "manager",
               "external"
             ]
+          },
+          "connection_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
           }
         }
       }
@@ -199,6 +212,13 @@
             "enum": [
               "manager",
               "external"
+            ]
+          },
+          "purpose": {
+            "enum": [
+              "managed",
+              "consumer",
+              "extension"
             ]
           }
         }
@@ -384,6 +404,123 @@
               "dlt",
               "external"
             ]
+          },
+          "registry": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          }
+        }
+      }
+    },
+    "adoption_policy": {
+      "enum": [
+        "explicit",
+        "new-only"
+      ]
+    },
+    "default_privileges": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "database",
+          "schema",
+          "classification",
+          "creator",
+          "role",
+          "object_type",
+          "privilege"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "database": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "schema": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "classification": {
+            "enum": [
+              "manager",
+              "external"
+            ]
+          },
+          "creator": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "role": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "object_type": {
+            "enum": [
+              "tables",
+              "sequences"
+            ]
+          },
+          "privilege": {
+            "enum": [
+              "SELECT",
+              "INSERT",
+              "UPDATE",
+              "DELETE",
+              "REFERENCES",
+              "USAGE"
+            ]
+          }
+        }
+      }
+    },
+    "releases": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "binding",
+          "revision",
+          "plan_dir",
+          "tag"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "binding": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "revision": {
+            "$ref": "control-plane-common.schema.json#/$defs/sha"
+          },
+          "plan_dir": {
+            "$ref": "sql-release.schema.json#/properties/spec/properties/plan_dir"
+          },
+          "tag": {
+            "$ref": "sql-release.schema.json#/properties/spec/properties/tag"
+          },
+          "dev_release": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
           }
         }
       }

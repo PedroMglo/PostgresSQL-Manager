@@ -9,7 +9,9 @@ sintéticos. A configuração existente conserva a porta `5432` quando
 Preparar ficheiros privados com nomes, portas e raízes revistos pelo
 operador. Executar a validação do Compose com cada `--env-file`, evitando
 variáveis do ambiente de shell que sobreponham o ficheiro. O Compose mantém
-a verificação do marker do cluster PG18 e recusa um volume vazio.
+a verificação do marker do cluster PG18 e recusa um volume vazio. Os perfis
+definem `PGMANAGER_EXPECTED_ENVIRONMENT` e recusam o arranque com um marker
+do outro ambiente.
 O projeto atribui armazenamento, certificados, configuração e recuperação
 por instância. Projetos Compose distintos precisam também de roots, redes,
 endpoints e credenciais distintos. O catálogo autoritativo fixa os

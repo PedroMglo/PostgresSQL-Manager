@@ -64,6 +64,9 @@
         "binding": {
           "$ref": "control-plane-common.schema.json#/$defs/id"
         },
+        "binding_kind": {
+          "enum": ["deployment", "connect"]
+        },
         "catalog_sha256": {
           "$ref": "control-plane-common.schema.json#/$defs/digest"
         },
