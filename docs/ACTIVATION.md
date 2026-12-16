@@ -50,6 +50,18 @@ workflows em conjunto a cada atualização. Após validação em DEV, prepare a
 mesma revisão de código na autoridade da outra instância e valide as respetivas
 proteções, runner e credenciais antes de pedir a promoção.
 
+Na autoridade privada separada, `POSTGRES_AUTHORITY_SELF_HOSTED_CI_ENABLED=true`
+encaminha as execuções manuais de `quality`, `secrets` e `approval` para
+runners efémeros Linux x64 registados nesse repositório com a label
+`postgresql-authority-ci`. Dispare `quality` e `secrets` na ref já revista,
+fixe o SHA e confirme que os dois resultados pertencem a esse commit.
+O workflow de proveniência admite um dispatch em `main` com o número do PR.
+Os eventos automáticos continuam nos runners hospedados pelo GitHub.
+Reserve um registo efémero por job, num ambiente limpo com Git, GitHub CLI,
+jq, curl e suporte a Python 3.12. Mantenha os perfis libpq, a chave de
+recibos e o acesso ao Docker no executor PostgreSQL, cujo label é
+`postgresql-manager`.
+
 ## GitHub
 
 1. Prepare um ruleset inicial de main a partir de
