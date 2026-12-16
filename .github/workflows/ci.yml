@@ -43,3 +43,5 @@ jobs:
         if: steps.code.outputs.separate == 'false'
       - run: python tests/manager_mtls.py
         if: steps.code.outputs.separate == 'false'
+      - run: bash tests/federation_smoke.sh
+        if: steps.code.outputs.separate == 'false'
