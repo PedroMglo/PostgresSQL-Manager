@@ -154,23 +154,51 @@ def verify_public_approvals(api, snapshot, commitments):
             raise Invalid("A impressão digital exige uma única adição assinada")
         by_merge[history[0]][path] = commitment
 
-    proofs = {}
-    for merge, paths in by_merge.items():
-        if not verified_commit(api, MANAGER, merge):
-            raise Invalid("A impressão digital exige uma única adição assinada")
-        number = approved_public_pull(api, policy, merge, paths.keys())
-        for commitment in paths.values():
-            proofs[commitment] = {
-                "commitment": commitment,
-                "revision": snapshot,
-                "approval_pr": number,
-                "approval_commit": merge,
-            }
+    proofs = verify_public_changes(api, policy, snapshot, by_merge, "added")
     main_protection(api, MANAGER, snapshot)
     return proofs
 
 
-def approved_public_pull(api, policy, merge, expected_paths):
+def verify_public_withdrawals(api, snapshot, commitments):
+    if not OID.fullmatch(snapshot):
+        raise Invalid("É necessário um SHA Git completo da main pública")
+    policy = public_policy(snapshot)
+    main_protection(api, MANAGER, snapshot)
+    additions, removals = defaultdict(dict), defaultdict(dict)
+    for commitment in commitments:
+        path = public_path(commitment)
+        history = branch_history(snapshot, path)
+        if len(history) != 2 or code_git("ls-tree", snapshot, "--", path):
+            raise Invalid("A retirada exige a adição original e uma remoção definitiva")
+        removed, added = history
+        blob_at(added, path)
+        additions[added][path] = commitment
+        removals[removed][path] = commitment
+
+    proofs = verify_public_changes(api, policy, snapshot, additions, "added")
+    withdrawals = verify_public_changes(api, policy, snapshot, removals, "removed")
+    main_protection(api, MANAGER, snapshot)
+    return {commitment: proof | withdrawals[commitment] for commitment, proof in proofs.items()}
+
+
+def verify_public_changes(api, policy, snapshot, by_merge, status):
+    proofs = {}
+    action = "approval" if status == "added" else "withdrawal"
+    for merge, paths in by_merge.items():
+        if not verified_commit(api, MANAGER, merge):
+            raise Invalid("As alterações à impressão digital exigem assinatura verificada")
+        number = approved_public_pull(api, policy, merge, paths.keys(), status)
+        for commitment in paths.values():
+            proofs[commitment] = {
+                "commitment": commitment,
+                "revision": snapshot,
+                f"{action}_pr": number,
+                f"{action}_commit": merge,
+            }
+    return proofs
+
+
+def approved_public_pull(api, policy, merge, expected_paths, status):
     for summary in api.pages(f"repos/{MANAGER}/commits/{merge}/pulls"):
         pull = api.get(f"repos/{MANAGER}/pulls/{summary['number']}")
         actor = (pull.get("merged_by") or {}).get("login")
@@ -186,8 +214,8 @@ def approved_public_pull(api, policy, merge, expected_paths):
             and protected_review(api, MANAGER, pull)
         ):
             paths = list(api.pages(f"repos/{MANAGER}/pulls/{pull['number']}/files"))
-            added = {row["filename"] for row in paths if row["status"] == "added"}
-            if len(paths) != pull["changed_files"] or not expected_paths <= added:
+            changed = {row["filename"] for row in paths if row["status"] == status}
+            if len(paths) != pull["changed_files"] or not expected_paths <= changed:
                 continue
             first_parent = code_git("rev-parse", f"{merge}^1").decode().strip()
             check_public_pull(api, first_parent, pull["head"]["sha"], paths)

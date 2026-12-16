@@ -145,6 +145,12 @@ as revisões durante a aplicação, regista o resultado por pedido e assina o
 recibo após POST. Cada recibo inclui a revisão pública e o PR da aprovação,
 e só é publicado no issue canónico privado. Em caso de interrupção, repetir
 o lote autorizado retoma os passos pendentes e verifica os efeitos já aplicados.
-Retirar uma aprovação pública impede futuras execuções do lote. Para retirar
-um grant já aplicado é necessária uma decisão de revogação que execute a
-alteração PostgreSQL e produza evidência própria.
+Retirar uma aprovação pública impede futuras aplicações do pedido. Para
+revogar operacionalmente um grant, conservar o pedido, o envelope e as
+dependências no lote e acrescentar o seu `request_sha256` à lista opcional
+`withdrawals`. O Manager verifica a adição original e a remoção definitiva
+na `main` protegida, antes de usar a revogação nativa e publicar a evidência
+PRE e POST no issue privado. A mudança efetiva da ACL ocorre na execução do
+lote. O lote de retirada aceita apenas grants e conserva
+os recursos duráveis. Manter a política privada e os pedidos originais
+disponíveis pelo menos até concluir a retirada operacional.
