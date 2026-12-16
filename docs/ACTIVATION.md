@@ -51,16 +51,24 @@ mesma revisão de código na autoridade da outra instância e valide as respetiv
 proteções, runner e credenciais antes de pedir a promoção.
 
 Na autoridade privada separada, `POSTGRES_AUTHORITY_SELF_HOSTED_CI_ENABLED=true`
-encaminha as execuções manuais de `quality`, `secrets` e `approval` para
-runners efémeros Linux x64 registados nesse repositório com a label
-`postgresql-authority-ci`. Dispare `quality` e `secrets` na ref já revista,
-fixe o SHA e confirme que os dois resultados pertencem a esse commit.
-O workflow de proveniência admite um dispatch em `main` com o número do PR.
-Os eventos automáticos continuam nos runners hospedados pelo GitHub.
-Reserve um registo efémero por job, num ambiente limpo com Git, GitHub CLI,
-jq, curl e suporte a Python 3.12. Mantenha os perfis libpq, a chave de
-recibos e o acesso ao Docker no executor PostgreSQL, cujo label é
-`postgresql-manager`.
+encaminha `quality` e `secrets` em pushes a branches e em PRs da própria
+autoridade para `main`. Assim, o primeiro PR produz os checks obrigatórios
+mesmo antes de instalar os workflows em `main`. Confirme os resultados no
+PR do SHA revisto. O workflow de proveniência usa o mesmo CI privado quando
+se executa a partir da `main` protegida após um PR interno. Os três workflows
+também admitem execução manual depois de instalados na branch predefinida.
+O GitHub não usa execuções manuais para satisfazer os checks obrigatórios do
+PR. O repositório público, os PRs de forks e outras execuções automáticas
+continuam a usar runners hospedados pelo GitHub.
+
+Registe os runners Linux x64 dedicados a esse repositório com a label
+`postgresql-authority-ci`. Prepare um ambiente novo por job, com Git,
+GitHub CLI, jq, curl e suporte a Python 3.12. Mantenha o CI isolado dos
+endpoints PostgreSQL, do socket Docker, dos diretórios de custódia PKI e das
+credenciais operacionais. A configuração, o catálogo e a chave de recibos
+ficam no executor PostgreSQL de `main`, identificado pela label
+`postgresql-manager`. Antes de promover, confirme que os checks privados
+recebem um runner de CI e que os jobs operacionais preservam o seu executor.
 
 ## GitHub
 

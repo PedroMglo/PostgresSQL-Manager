@@ -23,8 +23,10 @@ jobs:
         github.event.workflow_run.conclusion == 'success'))
     runs-on: >-
       ${{ fromJSON(github.event.repository.private && github.repository != 'PedroMglo/PostgresSQL-Manager'
-      && github.event_name == 'workflow_dispatch'
       && vars.POSTGRES_AUTHORITY_SELF_HOSTED_CI_ENABLED == 'true'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event_name == 'workflow_run'
+              && github.event.workflow_run.head_repository.full_name == github.repository))
       && '["self-hosted","linux","x64","postgresql-authority-ci"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
