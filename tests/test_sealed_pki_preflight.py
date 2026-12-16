@@ -13,11 +13,30 @@ from postgres_manager.catalog import Catalog
 from postgres_manager.operations.backup import sha256
 from postgres_manager.security.pki import inspect, openssl
 from postgres_manager.security.preflight import preflight_sealed_security
-from postgres_manager.security.requests import security_binding
+from postgres_manager.security.requests import client_ca_directory, security_binding
 from postgres_manager.security.sealed_execution import execute_sealed_security
 
 
 class PkiPreflight(unittest.TestCase):
+    def test_existing_issuer_directory_is_pinned_by_the_catalog(self):
+        value = read(ROOT / "templates/domains.catalog.example.json")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            existing = root / "existing-issuer"
+            existing.mkdir(mode=0o700)
+            alternate = root / "link"
+            alternate.symlink_to(existing, target_is_directory=True)
+            value["instances"][0]["client_ca_directory"] = str(existing)
+            instance = Catalog(value).get("instances", "home-dev")
+            with patch.dict("os.environ", {"PGMANAGER_CLIENT_CA_ROOT": str(root / "unused")}):
+                self.assertEqual(client_ca_directory(instance), existing)
+                self.assertFalse((root / "unused").exists())
+                self.assertEqual(list(existing.iterdir()), [])
+                with self.assertRaisesRegex(Invalid, "diretório privado"):
+                    client_ca_directory(instance | {"client_ca_directory": str(alternate)})
+                with self.assertRaisesRegex(Invalid, "caminho canónico"):
+                    client_ca_directory(instance | {"client_ca_directory": str(existing) + "/"})
+
     def test_pki_reuses_connect_grants_for_roles_without_a_deployment_binding(self):
         value = read(ROOT / "templates/domains.catalog.example.json")
         catalog = Catalog(value)

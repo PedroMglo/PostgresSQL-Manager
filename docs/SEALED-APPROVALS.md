@@ -58,8 +58,15 @@ No ambiente privado, `preflight-sealed-security` reusa o binding PKI do
 Manager. A operação compara o pedido com o ficheiro na origem privada e com
 as referências do catálogo, a instância, o certificado público da CA e o
 fingerprint do CSR ou do certificado anterior. O SHA da origem tem de ser
-alcançável pela branch registada na política privada. Os diretórios indicados
-por `PGMANAGER_PKI_STATE` e `PGMANAGER_CLIENT_CA_ROOT` já devem existir.
+alcançável pela branch registada na política privada. O diretório
+`PGMANAGER_PKI_STATE` deve existir antes da pré-validação. O emissor vem do
+campo `client_ca_directory` da instância no catálogo privado. Quando esse
+campo está ausente, o Manager usa `PGMANAGER_CLIENT_CA_ROOT/<instância>`.
+O diretório selecionado deve existir. O digest do catálogo no pedido aprovado
+vincula o caminho declarado, que deve apontar diretamente ao emissor,
+livre de links simbólicos. O certificado da CA continua a ser validado pelo
+fingerprint do pedido. A resolução do diretório não cria o ledger OpenSSL nem
+move chaves.
 
 Para contas com um grant `CONNECT` gerido pelo PostgreSQL Manager, use
 `binding_kind: "connect"` e indique o ID do grant em `binding`. O catálogo
