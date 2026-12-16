@@ -18,7 +18,10 @@ concurrency:
 jobs:
   requests:
     if: github.ref == 'refs/heads/main' && github.ref_protected && !github.event.issue.pull_request
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(github.event.repository.private && github.repository != 'PedroMglo/PostgresSQL-Manager'
+      && vars.POSTGRES_AUTHORITY_SELF_HOSTED_REQUESTS_ENABLED == 'true'
+      && '["self-hosted","linux","x64","postgresql-authority-requests"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
