@@ -20,6 +20,7 @@ from .git_state import (
     prove_merge,
     revision,
     verified_commit,
+    verify_authority_layout,
     verify_decision_graph,
 )
 from .github import (
@@ -136,8 +137,17 @@ def requests(api, policy, snapshot, issue):
 def verify_authority_snapshot(api, policy, snapshot):
     repo = policy["repository"]
     main_protection(api, repo, snapshot)
+    verify_authority_layout(policy)
     worktree = subprocess.check_output(
-        ["git", "-C", str(authority_root()), "status", "--porcelain", "--untracked-files=no"],
+        [
+            "git",
+            "-C",
+            str(authority_root()),
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ],
         timeout=10,
     )
     if worktree:
@@ -195,6 +205,7 @@ def deploy(api, policy, snapshot):
         or os.environ.get("GITHUB_SHA") != snapshot
         or os.environ.get("GITHUB_REPOSITORY") != policy["repository"]
         or os.environ.get("PGMANAGER_ENABLED") != "true"
+        or api.get(f"repos/{policy['repository']}").get("visibility") != "private"
     ):
         raise Blocked("Execução operacional requer opt-in e snapshot de main")
     require_private_catalog_authority(api, policy)
@@ -344,6 +355,7 @@ def main(argv=None):
             return 0
         policy = authority()
         if args.command == "validate":
+            verify_authority_layout(policy)
             items, decisions = load_tree(policy)
             if args.base:
                 immutable_changes(args.base, revision())
@@ -351,12 +363,16 @@ def main(argv=None):
             return 0
         api = api_client()
         if args.command == "verify-pr":
+            verify_authority_layout(policy)
             check_pull(api, policy, args.number, args.head)
         elif args.command == "verify-main":
             main_protection(api, policy["repository"], revision())
+            verify_authority_layout(policy)
         elif args.command == "requests":
+            verify_authority_layout(policy)
             requests(api, policy, revision(), args.issue)
         elif args.command == "projects":
+            verify_authority_layout(policy)
             sync_projects(api, GitHub(os.environ.get("PROJECTS_TOKEN")), policy)
         elif args.command == "deploy":
             return deploy(api, policy, revision())
