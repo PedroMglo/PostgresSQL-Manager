@@ -99,7 +99,7 @@ def authority_lock(directory):
         yield directory
 
 
-def issue(directory, csr, role, *, days=30, expected_ca=None, expected_csr=None):
+def issue(directory, csr, role, *, days=30, expected_ca=None, expected_csr=None, before_write=None):
     """Emite um novo serial sem instalar o certificado nem revogar o anterior."""
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", role) or not 1 <= days <= 90:
         raise ValueError("Role ou validade não permitida")
@@ -115,6 +115,8 @@ def issue(directory, csr, role, *, days=30, expected_ca=None, expected_csr=None)
         if expected_csr and sha256(reviewed) != expected_csr:
             raise ValueError("O CSR mudou antes da emissão")
         candidate = Path(work) / "candidate.pem"
+        if before_write is not None:
+            before_write()
         openssl(
             "ca",
             "-batch",
@@ -142,7 +144,7 @@ def issue(directory, csr, role, *, days=30, expected_ca=None, expected_csr=None)
         return final, proof
 
 
-def revoke(directory, certificate, expected_sha256, *, expected_ca=None):
+def revoke(directory, certificate, expected_sha256, *, expected_ca=None, before_write=None):
     """Regista revogação por fingerprint e gera uma CRL recuperável após falha."""
     with authority_lock(directory) as ca, TemporaryDirectory(dir=ca) as work:
         ca_certificate = ca / "ca.crt"
@@ -175,6 +177,8 @@ def revoke(directory, certificate, expected_sha256, *, expected_ca=None):
             cwd=ca,
             check=False,
         )
+        if before_write is not None:
+            before_write()
         if b"=Revoked" not in status.stderr + status.stdout:
             openssl("ca", "-batch", "-config", str(CLIENT_CA), "-revoke", str(certificate), cwd=ca)
         candidate = Path(work) / "candidate.crl"

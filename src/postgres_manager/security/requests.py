@@ -124,13 +124,18 @@ def stage_security_material(grant, role, directory, ca, revision, guard):
                     "Operação interrompida; reconciliar índice e material OpenSSL no anfitrião"
                 )
         else:
-            atomic_json(journal, {"status": "PENDING"})
+
+            def record_pending():
+                guard()
+                atomic_json(journal, {"status": "PENDING"})
+
             if spec["action"] == "revoke":
                 crl = revoke(
                     ca,
                     files["certificate_sha256"],
                     spec["certificate_sha256"],
                     expected_ca=spec["ca_sha256"],
+                    before_write=record_pending,
                 )
                 evidence = {"crl_sha256": sha256(crl)}
             else:
@@ -140,6 +145,7 @@ def stage_security_material(grant, role, directory, ca, revision, guard):
                     role["name"],
                     expected_ca=spec["ca_sha256"],
                     expected_csr=spec["csr_sha256"],
+                    before_write=record_pending,
                 )
             recorded = {"status": "STAGED", "evidence": evidence}
             atomic_json(journal, recorded)
