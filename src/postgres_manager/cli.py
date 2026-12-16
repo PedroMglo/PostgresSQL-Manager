@@ -9,6 +9,7 @@ import sys
 from .adapters.docker import diagnostic, query
 from .infrastructure.container import inspect
 from .operations.backup import backup, backup_status, init_backup, sync_offsite
+from .operations.bootstrap import bootstrap_cluster
 from .operations.diagnostics import doctor, health, inventory
 from .operations.recovery import restore_test
 from .operations.state import atomic_json, now, operation_lock
@@ -37,10 +38,12 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Consultas: read-only. init-backup/backup/restore-test: escrita local explícita. Nunca altera produção, roles, configurações ou serviços.",
+        epilog="Consultas em leitura. Backup, restauro de teste e bootstrap têm execução local explícita.",
     )
     parser.add_argument(
-        "command", choices=READ_ONLY + ["init-backup", "backup", "restore-test", "sync-offsite"]
+        "command",
+        choices=READ_ONLY
+        + ["bootstrap-cluster", "init-backup", "backup", "restore-test", "sync-offsite"],
     )
     parser.add_argument("--json", action="store_true", help="JSON estável para automação")
     parser.add_argument("--database", default="postgres", help="Base para diagnósticos locais")
@@ -48,10 +51,18 @@ def main():
     parser.add_argument(
         "--restore-image", help="Image ID local imutável para ensaio de atualização"
     )
+    parser.add_argument("--bootstrap-image", help="Image ID local imutável para inicializar PG18")
+    parser.add_argument("--bootstrap-environment", choices=("dev", "prd"))
     args = parser.parse_args()
     try:
         c = args.command
-        if c in ("init-backup", "backup", "restore-test", "sync-offsite"):
+        if c == "bootstrap-cluster":
+            obj = bootstrap_cluster(
+                os.environ.get("POSTGRES_WORKLOAD_ROOT"),
+                args.bootstrap_image,
+                args.bootstrap_environment,
+            )
+        elif c in ("init-backup", "backup", "restore-test", "sync-offsite"):
             with operation_lock():
                 if c == "init-backup":
                     obj = init_backup()

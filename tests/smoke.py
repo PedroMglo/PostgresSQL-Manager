@@ -44,6 +44,7 @@ with tempfile.TemporaryDirectory() as temp:
             time.sleep(1)
         else:
             raise RuntimeError("Synthetic server unavailable")
+        subprocess.run(["bash", ROOT / "tests/bootstrap_cluster_smoke.sh"], check=True, timeout=180)
         docker(
             "exec",
             name,
