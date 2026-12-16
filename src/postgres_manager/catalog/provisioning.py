@@ -150,6 +150,10 @@ def build_spec(catalog, kind, entry):
             if "connection_limit" in entry:
                 spec["connection_limit"] = entry["connection_limit"]
         case "database":
+            if "connection_limit" not in entry:
+                raise ValueError(
+                    "A base gerida exige connection_limit no catálogo de provisionamento"
+                )
             spec.update(owner=resolve("role", "owner"), connection_limit=entry["connection_limit"])
         case "schema":
             spec["schema"] = spec.pop("name")

@@ -44,14 +44,13 @@ aprovação. A retirada pela `main` impede a utilização da impressão digital,
 incluindo uma tentativa posterior de a reintroduzir. Uma nova aprovação exige
 um envelope com outro `nonce` e um novo PR.
 
-## Integração operacional pendente
+## Integração operacional
 
-O ensaio valida proveniência e âmbito. A operação PKI usa a mesma revisão no
-PRE e antes de emitir o recibo no job privado. Para aplicar provisão e grants
-pela mesma via, integrar a prova no reconciliador e validar dependências,
-catálogo, identidade física e transições antes da escrita. Exercitar revogação,
-recuperação e isolamento DEV/PRD com infraestrutura descartável antes de ativar
-uma dessas operações em Knowledge DEV.
+No job privado, o PKI e o reconciliador confirmam a revisão no PRE e antes da
+publicação dos recibos. O provisionamento valida as dependências e o catálogo
+antes de abrir a ligação e confirma a identidade PostgreSQL antes de escrever.
+O uso operacional depende das provas de revogação, recuperação e isolamento
+DEV/PRD no destino autorizado.
 
 ### Pré-validação PKI em leitura
 
@@ -100,3 +99,52 @@ confirmar o resultado. O recibo PKI identifica a instância e a aprovação púb
 O teste TLS no consumidor e o recibo PostgreSQL `CONNECT` continuam a ser provas
 separadas. A instalação e a autorização do job operacional seguem o processo
 privado da plataforma.
+
+### Pré-validação de um lote de provisionamento
+
+Na autoridade privada, guarde um manifesto `0600` com `version: 1` e a lista
+`requests`. Cada entrada identifica `request_sha256`, o `issue` canónico e a
+`source` com `repository`, `commit` e `path`, tal como no contrato de decisão
+v1. Guarde cada envelope com ação `reconcile` em `<request_sha256>.json` no
+mesmo diretório. A política e o catálogo privados devem apontar para a instância
+e o ambiente pretendidos.
+
+~~~sh
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin preflight-sealed-provisioning \
+  "$MANIFEST" --main-sha "$PUBLIC_MAIN_SHA"
+~~~
+
+O Manager valida cada origem, issue e compromisso, confere os pedidos com o
+catálogo privado e resolve a ordem através do grafo nativo. Uma dependência
+ausente bloqueia o lote. O comando devolve a contagem e o digest da ordem sem
+abrir uma ligação PostgreSQL. O passo de execução continua a exigir os gates
+próprios do reconciliador.
+
+### Execução de um lote de provisionamento
+
+O job privado aprovado define `PGMANAGER_ENABLED` e
+`PGMANAGER_SEALED_PROVISIONING_ENABLED` como `true`. Utiliza o mesmo DSN,
+identidade PostgreSQL, lock de escrita e chave de recibos do reconciliador.
+O catálogo e o manifesto ficam fora dos checkouts, em ficheiros privados.
+O código fixado pela autoridade deve ter assinatura verificada e pertencer
+ao histórico da revisão pública atual que contém as aprovações.
+Na autoridade privada, **PostgreSQL approved operation** usa a opção
+`execute-sealed-provisioning` e recebe como entrada o digest canónico do
+manifesto. No runner, o lote fica em
+`$PGMANAGER_SEALED_PROVISIONING_ROOT/<digest>/manifest.json`, com os envelopes
+no mesmo diretório. A política do runner precisa da revisão pública no
+histórico Git local, mantendo o código executado fixado na revisão aprovada.
+
+~~~sh
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin execute-sealed-provisioning \
+  "$MANIFEST" --main-sha "$PUBLIC_MAIN_SHA" --manifest-sha "$MANIFEST_SHA"
+~~~
+
+O executor valida o lote completo antes da ligação. O reconciliador verifica
+as revisões durante a aplicação, regista o resultado por pedido e assina o
+recibo após POST. Cada recibo inclui a revisão pública e o PR da aprovação,
+e só é publicado no issue canónico privado. Em caso de interrupção, repetir
+o lote autorizado retoma os passos pendentes e verifica os efeitos já aplicados.
+Retirar uma aprovação pública impede futuras execuções do lote. Para retirar
+um grant já aplicado é necessária uma decisão de revogação que execute a
+alteração PostgreSQL e produza evidência própria.
