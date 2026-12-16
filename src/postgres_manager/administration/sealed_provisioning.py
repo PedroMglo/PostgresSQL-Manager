@@ -21,6 +21,7 @@ from .sealed_approvals import (
     private_commitment,
     read_envelope,
     verify_public_approvals,
+    verify_public_withdrawals,
 )
 
 
@@ -30,13 +31,21 @@ def qualify_sealed_provisioning(api, policy, manifest: Path, snapshot, *, manife
         raise Invalid("O manifesto privado diverge do digest selecionado no job")
     if (
         not isinstance(batch, dict)
-        or batch.keys() != {"version", "requests"}
+        or batch.keys() not in ({"version", "requests"}, {"version", "requests", "withdrawals"})
         or type(batch["version"]) is not int
         or batch["version"] != 1
         or not isinstance(batch["requests"], list)
         or not batch["requests"]
     ):
         raise Invalid("O plano privado exige uma lista de pedidos de provisionamento")
+    requested_withdrawals = batch.get("withdrawals", [])
+    if not isinstance(requested_withdrawals, list) or not all(
+        isinstance(sha, str) and HASH.fullmatch(sha) for sha in requested_withdrawals
+    ):
+        raise Invalid("A retirada exige uma lista de hashes de pedidos")
+    withdrawal_set = set(requested_withdrawals)
+    if len(withdrawal_set) != len(requested_withdrawals):
+        raise Invalid("O mesmo pedido de retirada foi indicado mais de uma vez")
     repository = policy["repository"]
     if api.get(f"repos/{repository}").get("visibility") != "private":
         raise Invalid("O plano selado exige a autoridade privada dos pedidos completos")
@@ -66,7 +75,9 @@ def qualify_sealed_provisioning(api, policy, manifest: Path, snapshot, *, manife
             envelope, policy, action="reconcile", system_identifier=system_identifier
         )
         decision = entry | {"version": 1, "action": "approve", "request": envelope["request"]}
-        validate_origin(api, decision, policy)
+        if sha in withdrawal_set and decision["request"]["operation"] != "grant":
+            raise Invalid("O reconciliador selado só retira permissões revogáveis")
+        validate_origin(api, decision, policy, check_branch=sha not in withdrawal_set)
         source_repository = decision["source"]["repository"]
         if source_repository not in private_sources:
             reader = consumer_reader(api, policy, source_repository)
@@ -81,16 +92,28 @@ def qualify_sealed_provisioning(api, policy, manifest: Path, snapshot, *, manife
         issues.add(entry["issue"])
     ordered = plan({sha: grant["request"] for sha, grant in approvals.items()}, policy=policy)
     expected_role = authorize_provisioning(catalog, policy, approvals, system_identifier)
-    proofs = verify_public_approvals(api, snapshot, commitments.values())
+    if not withdrawal_set <= commitments.keys():
+        raise Invalid("O lote de retirada deve incluir todos os pedidos originais")
+    active = [commitment for sha, commitment in commitments.items() if sha not in withdrawal_set]
+    proofs = verify_public_approvals(api, snapshot, active) if active else {}
+    withdrawn = {}
+    if withdrawal_set:
+        removed = verify_public_withdrawals(
+            api, snapshot, [commitments[sha] for sha in requested_withdrawals]
+        )
+        proofs.update(removed)
+        withdrawn = {sha: removed[commitments[sha]] for sha in requested_withdrawals}
     for sha, approval in approvals.items():
         proof = proofs[commitments[sha]]
         approval.update(pr=proof["approval_pr"], merge_commit=proof["approval_commit"])
-    return approvals, ordered, expected_role
+        if sha in withdrawn:
+            approval["withdrawal_proof"] = withdrawn[sha]
+    return approvals, withdrawn, ordered, expected_role
 
 
 def preflight_sealed_provisioning(api, policy, manifest: Path, snapshot):
-    _, ordered, _ = qualify_sealed_provisioning(api, policy, manifest, snapshot)
-    return {
+    _, withdrawn, ordered, _ = qualify_sealed_provisioning(api, policy, manifest, snapshot)
+    result = {
         "preflight": "PASS",
         "operation": "READ_ONLY",
         "environment": policy["environment"],
@@ -98,6 +121,9 @@ def preflight_sealed_provisioning(api, policy, manifest: Path, snapshot):
         "requests": len(ordered),
         "order_sha256": digest(ordered),
     }
+    if withdrawn:
+        result["withdrawals"] = len(withdrawn)
+    return result
 
 
 def execute_sealed_provisioning(api, policy, manifest: Path, snapshot, manifest_sha):
@@ -126,7 +152,7 @@ def execute_sealed_provisioning(api, policy, manifest: Path, snapshot, manifest_
         raise Blocked("O provisionamento selado exige checkouts fixados e limpos")
     verify_authority_layout(policy)
 
-    approvals, _, expected_role = qualify_sealed_provisioning(
+    approvals, withdrawals, _, expected_role = qualify_sealed_provisioning(
         api, policy, manifest, snapshot, manifest_sha=manifest_sha
     )
 
@@ -139,5 +165,5 @@ def execute_sealed_provisioning(api, policy, manifest: Path, snapshot, manifest_
             raise Blocked("A autoridade privada mudou durante o provisionamento selado")
 
     return reconcile_and_report(
-        api, policy, approvals, {}, guard, snapshot, expected_role=expected_role
+        api, policy, approvals, withdrawals, guard, snapshot, expected_role=expected_role
     )

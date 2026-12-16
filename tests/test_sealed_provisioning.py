@@ -35,15 +35,17 @@ class ProvisioningPreflight(unittest.TestCase):
         api = Mock()
         path = "scripts.pgmanager.sealed_provisioning"
         approvals = {"request": {}}
+        withdrawals = {"request": {"withdrawal_pr": 51}}
         current = {"commit": {"sha": private}}
         api.get.side_effect = {
             f"repos/{authority}/branches/main": current,
             f"repos/{authority}": {"visibility": "private"},
         }.__getitem__
 
-        def guarded_reconcile(_api, _policy, _approvals, _withdrawals, guard, _revision, **_):
+        def guarded_reconcile(_api, _policy, _approvals, selected, guard, _revision, **_):
             guard()
-            return {"request": {"status": "VERIFIED"}}
+            self.assertEqual(selected, withdrawals)
+            return {"request": {"status": "REVOKED"}}
 
         with (
             patch.dict("os.environ", {**env, "PGMANAGER_SEALED_PROVISIONING_ENABLED": "false"}),
@@ -55,7 +57,8 @@ class ProvisioningPreflight(unittest.TestCase):
             patch(f"{path}.git", return_value=b""),
             patch(f"{path}.main_protection") as protected_tip,
             patch(
-                f"{path}.qualify_sealed_provisioning", return_value=(approvals, ["request"], None)
+                f"{path}.qualify_sealed_provisioning",
+                return_value=(approvals, withdrawals, ["request"], None),
             ),
             patch(f"{path}.reconcile_and_report", side_effect=guarded_reconcile) as reconciler,
         ):
@@ -65,7 +68,7 @@ class ProvisioningPreflight(unittest.TestCase):
             with patch.dict("os.environ", env):
                 self.assertEqual(
                     execute_sealed_provisioning(api, policy, manifest, public, manifest_sha),
-                    {"request": {"status": "VERIFIED"}},
+                    {"request": {"status": "REVOKED"}},
                 )
                 current["commit"]["sha"] = "c" * 40
                 with self.assertRaisesRegex(Blocked, "autoridade privada mudou"):
@@ -171,6 +174,26 @@ class ProvisioningPreflight(unittest.TestCase):
                 self.assertEqual(before, {item.name: item.read_bytes() for item in root.iterdir()})
                 api.send.assert_not_called()
                 public_approvals.assert_called_once()
+                grant_sha = next(sha for sha, item in items.items() if item["kind"] == "access")
+                batch = {"version": 1, "requests": entries, "withdrawals": [grant_sha]}
+                manifest.write_text(json.dumps(batch))
+                with patch(
+                    f"{path}.verify_public_withdrawals",
+                    side_effect=lambda _api, _revision, commitments: {
+                        item: {"approval_pr": 42, "approval_commit": "e" * 40, "withdrawal_pr": 43}
+                        for item in commitments
+                    },
+                ) as public_withdrawals:
+                    proof = preflight_sealed_provisioning(api, policy, manifest, head)
+                    self.assertEqual(proof["withdrawals"], 1)
+                    public_withdrawals.assert_called_once()
+                database_sha = next(
+                    sha for sha, item in items.items() if item["kind"] == "database"
+                )
+                manifest.write_text(json.dumps(batch | {"withdrawals": [database_sha]}))
+                with self.assertRaisesRegex(Invalid, "permissões revogáveis"):
+                    preflight_sealed_provisioning(api, policy, manifest, head)
+                manifest.write_text(json.dumps(batch | {"withdrawals": []}))
                 replies[f"repos/{consumer}"]["visibility"] = "public"
                 with self.assertRaisesRegex(Invalid, "origem privada"):
                     preflight_sealed_provisioning(api, policy, manifest, head)

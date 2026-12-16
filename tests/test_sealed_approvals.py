@@ -16,6 +16,7 @@ from scripts.pgmanager.sealed_approvals import (
     read_envelope,
     verify_public_approval,
     verify_public_approvals,
+    verify_public_withdrawals,
 )
 
 
@@ -201,6 +202,49 @@ class PublicApproval(unittest.TestCase):
         self.api.get.return_value = {"type": "file", "encoding": "base64", "size": 300}
         with self.assertRaisesRegex(Invalid, "retirada definitiva"):
             check_public_pull(self.api, self.base, self.merge, [self.change])
+
+    @patch("scripts.pgmanager.sealed_approvals.protected_review", return_value=True)
+    @patch("scripts.pgmanager.sealed_approvals.verified_commit", return_value=True)
+    @patch("scripts.pgmanager.sealed_approvals.main_protection")
+    def test_withdrawal_proves_original_grant_and_reviewed_removal(self, gate, signature, review):
+        self.approval.unlink()
+        removed = self.commit()
+        head = "d" * 40
+
+        def response(endpoint):
+            if endpoint.endswith("/pulls/8"):
+                original = self.response(endpoint.removesuffix("8") + "7")
+                return original | {
+                    "number": 8,
+                    "merge_commit_sha": removed,
+                    "head": original["head"] | {"sha": head},
+                }
+            return self.response(endpoint)
+
+        def pages(endpoint):
+            if endpoint.endswith(f"/commits/{removed}/pulls"):
+                return [{"number": 8}]
+            if endpoint.endswith("/pulls/8/files"):
+                return [self.change | {"status": "removed"}]
+            return self.pages(endpoint)
+
+        self.api.get.side_effect = response
+        self.api.pages.side_effect = pages
+        proof = verify_public_withdrawals(self.api, removed, [self.commitment])[self.commitment]
+        self.assertEqual(proof["approval_commit"], self.merge)
+        self.assertEqual(proof["approval_pr"], 7)
+        self.assertEqual(proof["withdrawal_commit"], removed)
+        self.assertEqual(proof["withdrawal_pr"], 8)
+        self.assertEqual(gate.call_count, 2)
+        signature.side_effect = lambda _, __, commit: commit != removed
+        with self.assertRaisesRegex(Invalid, "assinatura verificada"):
+            verify_public_withdrawals(self.api, removed, [self.commitment])
+        with self.assertRaisesRegex(Invalid, "remoção definitiva"):
+            verify_public_withdrawals(self.api, self.merge, [self.commitment])
+        signature.side_effect = None
+        review.side_effect = lambda _, __, pull: pull["number"] == 7
+        with self.assertRaisesRegex(Invalid, "PR aprovado"):
+            verify_public_withdrawals(self.api, removed, [self.commitment])
 
     @patch("scripts.pgmanager.sealed_approvals.protected_review", return_value=True)
     @patch("scripts.pgmanager.sealed_approvals.verified_commit", return_value=True)
