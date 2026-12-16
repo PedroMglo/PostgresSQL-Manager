@@ -7,11 +7,10 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
 
 import psycopg
 
-from .contracts import DEDICATED, Invalid, canonical, expires, load, read
+from .contracts import DEDICATED, Invalid, canonical, load, read
 from .git_state import (
     authority,
     authority_root,
@@ -36,10 +35,10 @@ from .github import (
     require_private_catalog_authority,
     validate_origin,
 )
-from .postgres import Blocked, Postgres
+from .postgres import Blocked
 from .projects import sync_projects
-from .receipts import payload, sign, verify
-from .reconcile import reconcile
+from .receipts import verify
+from .reconcile import reconcile_and_report, reconciliation_failed
 
 
 def api_client():
@@ -236,8 +235,6 @@ def deploy(api, policy, snapshot):
     approvals = {
         sha: grant for sha, grant in approvals.items() if grant["request"]["kind"] not in DEDICATED
     }
-    run = os.environ["GITHUB_RUN_ID"]
-    key = os.environ["PGMANAGER_RECEIPT_KEY_FILE"]
     repo = policy["repository"]
 
     def guard():
@@ -245,82 +242,37 @@ def deploy(api, policy, snapshot):
         if not branch["protected"] or branch["commit"]["sha"] != snapshot:
             raise GitHubError("Main mudou durante a reconciliação")
 
-    if approvals:
-        from pathlib import Path
-
-        from psycopg.conninfo import conninfo_to_dict
-
-        from .receipts import preflight_key
-
-        private_key = Path(key)
-        if not private_key.is_file() or private_key.stat().st_mode & 0o077:
-            raise Blocked("A chave de recibos requer ficheiro privado")
-        preflight_key(key)
-        dsn = os.environ["PGMANAGER_DSN"]
-        target = conninfo_to_dict(dsn)
-        if (
-            not target.get("host")
-            or "," in target["host"]
-            or (not target["host"].startswith("/") and target.get("sslmode") != "verify-full")
-        ):
-            raise Blocked("A ligação operacional exige socket Unix explícito ou TLS verify-full")
-        expected_system = os.environ["PGMANAGER_SYSTEM_IDENTIFIER"]
-        expected_role = None
-        if "environment" in policy:
-            from postgres_manager.catalog import Catalog
-            from postgres_manager.catalog.provisioning import authorize_provisioning
-            from postgres_manager.operations.authority import private_input
-
-            catalog = Catalog(
-                read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024)
-            )
-            if catalog.new_only and api.get(f"repos/{repo}").get("visibility") != "private":
-                raise Blocked("Catálogo new-only requer autoridade privada")
-            expected_role = authorize_provisioning(catalog, policy, approvals, expected_system)
-        guard()
-        postgres = Postgres(dsn, expected_system, expected_role=expected_role)
-        try:
-            states = reconcile(
-                postgres,
-                approvals,
-                withdrawals,
-                guard,
-                allow_adoption=os.environ.get("PGMANAGER_ADOPTION_ENABLED") == "true",
-                policy=policy,
-            )
-        finally:
-            postgres.close()
-        for sha, state in states.items():
+    if not approvals:
+        for grant in rejections.values():
             guard()
-            grant = approvals[sha]
-            proof = None
-            if state["status"] == "VERIFIED":
-                now = datetime.now(timezone.utc)
-                if expires(state, now):
-                    state = {"status": "BLOCKED", "pre": "EXPIRY", "post": "SKIPPED"}
-                    states[sha] = state
-                else:
-                    proof = sign(
-                        key,
-                        payload(
-                            sha,
-                            grant,
-                            state,
-                            policy,
-                            snapshot,
-                            run,
-                            now,
-                            system_identifier=postgres.system_identifier,
-                        ),
-                    )
-            report(api, policy, grant, state, proof)
-        print_changes({sha: state["status"] for sha, state in states.items()})
-    else:
-        states = {}
-    for grant in rejections.values():
-        guard()
-        report(api, policy, grant, {"status": "REJECTED", "pre": "SKIPPED", "post": "SKIPPED"})
-    return int(any(s["status"] in ("FAILED", "DRIFT", "BLOCKED") for s in states.values()))
+            report(api, policy, grant, {"status": "REJECTED", "pre": "SKIPPED", "post": "SKIPPED"})
+        print_changes({})
+        return 0
+
+    expected_role = None
+    if "environment" in policy:
+        from postgres_manager.catalog import Catalog
+        from postgres_manager.catalog.provisioning import authorize_provisioning
+        from postgres_manager.operations.authority import private_input
+
+        catalog = Catalog(read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024))
+        if catalog.new_only and api.get(f"repos/{repo}").get("visibility") != "private":
+            raise Blocked("Catálogo new-only requer autoridade privada")
+        expected_role = authorize_provisioning(
+            catalog, policy, approvals, os.environ["PGMANAGER_SYSTEM_IDENTIFIER"]
+        )
+    states = reconcile_and_report(
+        api,
+        policy,
+        approvals,
+        withdrawals,
+        guard,
+        snapshot,
+        expected_role=expected_role,
+        allow_adoption=os.environ.get("PGMANAGER_ADOPTION_ENABLED") == "true",
+    )
+    print_changes({sha: state["status"] for sha, state in states.items()})
+    return int(reconciliation_failed(states))
 
 
 def main(argv=None):
@@ -370,9 +322,17 @@ def main(argv=None):
     pkipre.add_argument("envelope")
     pkipre.add_argument("--main-sha", required=True)
     pkipre.add_argument("--source-sha", required=True)
-    provision_pre = sub.add_parser("preflight-sealed-provisioning")
-    provision_pre.add_argument("manifest")
-    provision_pre.add_argument("--main-sha", required=True)
+    pkistage = sub.add_parser("stage-sealed-security")
+    pkistage.add_argument("envelope")
+    pkistage.add_argument("--main-sha", required=True)
+    pkistage.add_argument("--source-sha", required=True)
+    pkistage.add_argument("--private-issue", type=int, required=True)
+    for command in ("preflight-sealed-provisioning", "execute-sealed-provisioning"):
+        provision = sub.add_parser(command)
+        provision.add_argument("manifest")
+        provision.add_argument("--main-sha", required=True)
+        if command == "execute-sealed-provisioning":
+            provision.add_argument("--manifest-sha", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
@@ -400,6 +360,21 @@ def main(argv=None):
             print(canonical(verified).decode())
             return 0
         policy = authority()
+        if args.command == "stage-sealed-security":
+            from pathlib import Path
+
+            from postgres_manager.security.sealed_execution import stage_sealed_security
+
+            from .sealed_approvals import read_envelope
+
+            return stage_sealed_security(
+                api_client(),
+                policy,
+                read_envelope(Path(args.envelope)),
+                args.main_sha,
+                args.source_sha,
+                args.private_issue,
+            )
         if args.command == "preflight-sealed-provisioning":
             from pathlib import Path
 
@@ -411,6 +386,17 @@ def main(argv=None):
                 )
             )
             return 0
+        if args.command == "execute-sealed-provisioning":
+            from collections import Counter
+            from pathlib import Path
+
+            from .sealed_provisioning import execute_sealed_provisioning
+
+            states = execute_sealed_provisioning(
+                api_client(), policy, Path(args.manifest), args.main_sha, args.manifest_sha
+            )
+            print_changes(dict(Counter(state["status"] for state in states.values())))
+            return int(reconciliation_failed(states))
         if args.command == "preflight-sealed-security":
             from pathlib import Path
 

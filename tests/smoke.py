@@ -19,6 +19,12 @@ def docker(*args, **kwargs):
     return subprocess.run(["docker", "--context", "default", *args], check=True, **kwargs)
 
 
+if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+    subprocess.run(
+        ["bash", ROOT / "tests/prepare_hosted_pg_image.sh", image], check=True, timeout=180
+    )
+
+
 with tempfile.TemporaryDirectory() as temp:
     env = dict(os.environ, POSTGRES_OPS_STATE=temp, POSTGRES_OPS_CONTAINER=name)
     docker(

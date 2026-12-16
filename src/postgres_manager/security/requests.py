@@ -1,5 +1,6 @@
 """Prepara material de PKI mediante decisão protegida e vínculo ao catálogo."""
 
+import fcntl
 import os
 from pathlib import Path
 
@@ -74,28 +75,53 @@ def stage_security(api, policy, revision, sha, verify_authority):
     ca = Path(os.environ["PGMANAGER_CLIENT_CA_ROOT"]) / instance["id"]
     private_dir(directory)
     private_dir(ca)
-    key = private_input("PGMANAGER_RECEIPT_KEY_FILE")
-    preflight_key(key)
-    files = security_material(directory, ca, spec, role)
-    journal = directory / f"{sha}.json"
-    guard()
-    if journal.exists():
-        recorded = read(journal)
-        if recorded["status"] != "STAGED":
-            raise Blocked(
-                "Operação interrompida; reconciliar índice e material OpenSSL no anfitrião"
-            )
-    else:
-        atomic_json(journal, {"status": "PENDING"})
-        if spec["action"] == "revoke":
-            crl = revoke(ca, files["certificate_sha256"], spec["certificate_sha256"])
-            evidence = {"crl_sha256": sha256(crl)}
-        else:
-            _, evidence = issue(ca, files["csr_sha256"], role["name"])
-        recorded = {"status": "STAGED", "evidence": evidence}
-        atomic_json(journal, recorded)
-    guard()
-    receipt = job_receipt(grant, key, revision, recorded["evidence"])
-    atomic_json(journal, recorded | {"receipt": receipt})
+    receipt = stage_security_material(grant, role, directory, ca, revision, guard)
     report(api, policy, grant, {"status": "VERIFIED", "pre": "PASS", "post": "PASS"}, receipt)
     return 0
+
+
+def stage_security_material(grant, role, directory, ca, revision, guard):
+    spec = grant["request"]["spec"]
+    sha = grant["request_sha256"]
+    key = private_input("PGMANAGER_RECEIPT_KEY_FILE")
+    preflight_key(key)
+    journal = directory / f"{sha}.json"
+    guard()
+    fd = os.open(directory / f".{sha}.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "wb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Blocked("O pedido PKI já está em execução") from None
+        files = security_material(directory, ca, spec, role)
+        guard()
+        if journal.exists():
+            recorded = read(journal)
+            if recorded["status"] != "STAGED":
+                raise Blocked(
+                    "Operação interrompida; reconciliar índice e material OpenSSL no anfitrião"
+                )
+        else:
+            atomic_json(journal, {"status": "PENDING"})
+            if spec["action"] == "revoke":
+                crl = revoke(
+                    ca,
+                    files["certificate_sha256"],
+                    spec["certificate_sha256"],
+                    expected_ca=spec["ca_sha256"],
+                )
+                evidence = {"crl_sha256": sha256(crl)}
+            else:
+                _, evidence = issue(
+                    ca,
+                    files["csr_sha256"],
+                    role["name"],
+                    expected_ca=spec["ca_sha256"],
+                    expected_csr=spec["csr_sha256"],
+                )
+            recorded = {"status": "STAGED", "evidence": evidence}
+            atomic_json(journal, recorded)
+        guard()
+        receipt = job_receipt(grant, key, revision, recorded["evidence"])
+        atomic_json(journal, recorded | {"receipt": receipt})
+        return receipt

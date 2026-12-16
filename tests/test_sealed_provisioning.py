@@ -7,13 +7,72 @@ from unittest.mock import Mock, patch
 
 from scripts.pgmanager.contracts import ROOT, Invalid, digest, read
 from scripts.pgmanager.github import BOT, issue_body
-from scripts.pgmanager.sealed_provisioning import preflight_sealed_provisioning
+from scripts.pgmanager.postgres import Blocked
+from scripts.pgmanager.sealed_provisioning import (
+    execute_sealed_provisioning,
+    preflight_sealed_provisioning,
+)
 
 from postgres_manager.catalog import Catalog
 from postgres_manager.catalog.provisioning import catalog_scope, provisioning_requests
 
 
 class ProvisioningPreflight(unittest.TestCase):
+    def test_apply_checks_job_and_private_revision_before_reconciliation(self):
+        authority = "fixture/authority"
+        public, private, code = "a" * 40, "b" * 40, "d" * 40
+        env = {
+            "PGMANAGER_ENABLED": "true",
+            "PGMANAGER_SEALED_PROVISIONING_ENABLED": "true",
+            "GITHUB_REPOSITORY": authority,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_RUN_ID": "7",
+            "GITHUB_SHA": private,
+        }
+        policy = {"repository": authority}
+        manifest = Path("/fixture/manifest.json")
+        manifest_sha = "e" * 64
+        api = Mock()
+        path = "scripts.pgmanager.sealed_provisioning"
+        approvals = {"request": {}}
+        current = {"commit": {"sha": private}}
+        api.get.side_effect = {
+            f"repos/{authority}/branches/main": current,
+            f"repos/{authority}": {"visibility": "private"},
+        }.__getitem__
+
+        def guarded_reconcile(_api, _policy, _approvals, _withdrawals, guard, _revision, **_):
+            guard()
+            return {"request": {"status": "VERIFIED"}}
+
+        with (
+            patch.dict("os.environ", {**env, "PGMANAGER_SEALED_PROVISIONING_ENABLED": "false"}),
+            patch(f"{path}.authority_root", return_value=Path("/fixture/authority")),
+            patch(f"{path}.revision", return_value=private),
+            patch(f"{path}.code_git", side_effect=[code.encode(), code.encode(), b""] * 2),
+            patch(f"{path}.verified_commit", return_value=True) as signed,
+            patch(f"{path}.verify_authority_layout"),
+            patch(f"{path}.git", return_value=b""),
+            patch(f"{path}.main_protection") as protected_tip,
+            patch(
+                f"{path}.qualify_sealed_provisioning", return_value=(approvals, ["request"], None)
+            ),
+            patch(f"{path}.reconcile_and_report", side_effect=guarded_reconcile) as reconciler,
+        ):
+            with self.assertRaisesRegex(Blocked, "opt-in"):
+                execute_sealed_provisioning(api, policy, manifest, public, manifest_sha)
+            reconciler.assert_not_called()
+            with patch.dict("os.environ", env):
+                self.assertEqual(
+                    execute_sealed_provisioning(api, policy, manifest, public, manifest_sha),
+                    {"request": {"status": "VERIFIED"}},
+                )
+                current["commit"]["sha"] = "c" * 40
+                with self.assertRaisesRegex(Blocked, "autoridade privada mudou"):
+                    execute_sealed_provisioning(api, policy, manifest, public, manifest_sha)
+            self.assertEqual(protected_tip.call_count, 2)
+            self.assertTrue(all(call.args[-1] == code for call in signed.call_args_list))
+
     def test_exact_catalog_dependency_order_and_private_origin(self):
         catalog_source = ROOT / "templates/domains.catalog.example.json"
         catalog = Catalog(read(catalog_source))
@@ -89,10 +148,12 @@ class ProvisioningPreflight(unittest.TestCase):
                     },
                 ),
                 patch(
-                    f"{path}.verify_public_approval",
-                    return_value={"approval_pr": 42, "approval_commit": "e" * 40},
-                ),
-                patch(f"{path}.main_protection") as protected_tip,
+                    f"{path}.verify_public_approvals",
+                    side_effect=lambda _api, _revision, commitments: {
+                        item: {"approval_pr": 42, "approval_commit": "e" * 40}
+                        for item in commitments
+                    },
+                ) as public_approvals,
             ):
                 before = {item.name: item.read_bytes() for item in root.iterdir()}
                 proof = preflight_sealed_provisioning(api, policy, manifest, head)
@@ -109,7 +170,7 @@ class ProvisioningPreflight(unittest.TestCase):
                 )
                 self.assertEqual(before, {item.name: item.read_bytes() for item in root.iterdir()})
                 api.send.assert_not_called()
-                protected_tip.assert_called_once()
+                public_approvals.assert_called_once()
                 replies[f"repos/{consumer}"]["visibility"] = "public"
                 with self.assertRaisesRegex(Invalid, "origem privada"):
                     preflight_sealed_provisioning(api, policy, manifest, head)

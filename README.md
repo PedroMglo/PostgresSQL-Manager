@@ -51,6 +51,21 @@ Os backups cifrados usam `POSTGRES_OPS_STATE`. Defina
 `POSTGRES_OPS_OFFSITE_MOUNT` para a cópia num disco independente montado.
 `restore-test` ensaia a recuperação num cluster descartável.
 
+## Custódia TLS dos ambientes Mesh
+
+O README privado de cada workload em `local/` guarda o último percurso de
+emissão confirmado, a referência ao custódio e a evidência de verificação. Para
+localizar a CA já confiada, consulte `ssl_ca_file` no PostgreSQL atual, obtenha
+a impressão digital do certificado público e compare-a com o certificado do
+emissor na localização de custódia registada. Se a custódia estiver num volume
+externo, confirme a identidade da montagem antes de aceder ao emissor.
+
+Prepare uma chave e um CSR próprios do novo destino. Use no SAN o nome de DNS
+que os consumidores vão usar para validação TLS. Encaminhe o pedido pelo canal
+privado aprovado e conserve o material de emissão sob custódia. A autorização
+de TLS/HBA e os testes de ligação pertencem ao ambiente que vai receber a
+publicação. Consulte [a pré-validação PKI e as aprovações](docs/SEALED-APPROVALS.md).
+
 ## Governação v1
 
 - [Arquitetura, autoridade e ciclo do pedido](docs/ARCHITECTURE.md)
