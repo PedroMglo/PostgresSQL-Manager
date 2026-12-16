@@ -46,15 +46,12 @@ um envelope com outro `nonce` e um novo PR.
 
 ## Integração operacional pendente
 
-O ensaio valida proveniência e âmbito. As operações de provisão, acesso e
-certificados continuam sujeitas aos gates atuais. Antes de ativar esta via,
-integrar a prova no PRE do reconciliador e das operações aprovadas, na mesma
-execução do runner privado. Verificar as dependências do pedido, o catálogo,
-a identidade física da instância, a origem privada e a vigência antes de
-qualquer escrita. Revalidar a revisão pública imediatamente antes das
-alterações e publicar os recibos operacionais por canal privado. Exercitar a
-revogação, recuperação, expiração e o isolamento DEV/PRD com infraestrutura
-descartável antes de propor ativação para Knowledge DEV.
+O ensaio valida proveniência e âmbito. A operação PKI usa a mesma revisão no
+PRE e antes de emitir o recibo no job privado. Para aplicar provisão e grants
+pela mesma via, integrar a prova no reconciliador e validar dependências,
+catálogo, identidade física e transições antes da escrita. Exercitar revogação,
+recuperação e isolamento DEV/PRD com infraestrutura descartável antes de ativar
+uma dessas operações em Knowledge DEV.
 
 ### Pré-validação PKI em leitura
 
@@ -78,3 +75,28 @@ omitido ou com o valor `"deployment"`.
 
 O resultado comprova a pré-validação em leitura. A emissão e a verificação de
 `CONNECT` têm evidências próprias no fluxo de execução autorizado.
+
+### Execução PKI na autoridade privada
+
+Com o job privado aprovado e `PGMANAGER_ENABLED` e
+`PGMANAGER_SEALED_SECURITY_ENABLED` definidos como `true` nesse destino, a
+operação `stage-sealed-security` reusa o executor, o journal e os recibos PKI.
+O código executado é o checkout limpo do SHA confirmado da `main` pública.
+O checkout de autoridade é a `main` do repositório privado do job e o issue
+canónico pertence a esse repositório. O comando utiliza a custódia, a CA e a
+chave de recibos já associadas à instância.
+
+~~~sh
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin stage-sealed-security \
+  "$ENVELOPE" --main-sha "$PUBLIC_MAIN_SHA" --source-sha "$PRIVATE_SOURCE_SHA" \
+  --private-issue "$PRIVATE_ISSUE"
+~~~
+
+O executor confirma as duas revisões e o issue antes da escrita e novamente
+antes da publicação do recibo privado. Uma reexecução do mesmo pedido retoma
+o journal da operação. Uma falha entre a emissão e o recibo pode deixar um
+certificado em custódia, que permanece por entregar até uma execução autorizada
+confirmar o resultado. O recibo PKI identifica a instância e a aprovação pública.
+O teste TLS no consumidor e o recibo PostgreSQL `CONNECT` continuam a ser provas
+separadas. A instalação e a autorização do job operacional seguem o processo
+privado da plataforma.
