@@ -9,7 +9,11 @@ permissions:
   contents: read
 jobs:
   secrets:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(github.event.repository.private && github.repository != 'PedroMglo/PostgresSQL-Manager'
+      && github.event_name == 'workflow_dispatch'
+      && vars.POSTGRES_AUTHORITY_SELF_HOSTED_CI_ENABLED == 'true'
+      && '["self-hosted","linux","x64","postgresql-authority-ci"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

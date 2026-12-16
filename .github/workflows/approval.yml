@@ -21,7 +21,11 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.event == 'pull_request' &&
         github.event.workflow_run.conclusion == 'success'))
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(github.event.repository.private && github.repository != 'PedroMglo/PostgresSQL-Manager'
+      && github.event_name == 'workflow_dispatch'
+      && vars.POSTGRES_AUTHORITY_SELF_HOSTED_CI_ENABLED == 'true'
+      && '["self-hosted","linux","x64","postgresql-authority-ci"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - name: Resolve the open PR at the exact CI revision
