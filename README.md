@@ -64,7 +64,9 @@ Prepare uma chave e um CSR próprios do novo destino. Use no SAN o nome de DNS
 que os consumidores vão usar para validação TLS. Encaminhe o pedido pelo canal
 privado aprovado e conserve o material de emissão sob custódia. A autorização
 de TLS/HBA e os testes de ligação pertencem ao ambiente que vai receber a
-publicação. Consulte [a pré-validação PKI e as aprovações](docs/SEALED-APPROVALS.md).
+publicação. Os pedidos de cliente selados seguem a operação
+`execute-sealed-security` no workflow privado **PostgreSQL approved operation**.
+Consulte [a pré-validação PKI e o procedimento de execução](docs/SEALED-APPROVALS.md).
 
 ## Governação v1
 

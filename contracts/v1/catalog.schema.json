@@ -45,6 +45,11 @@
             "type": "integer",
             "minimum": 16,
             "maximum": 99
+          },
+          "client_ca_directory": {
+            "type": "string",
+            "pattern": "^/[^\\r\\n\\u0000]+(?![\\s\\S])",
+            "maxLength": 4095
           }
         }
       }

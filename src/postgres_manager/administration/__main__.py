@@ -327,6 +327,10 @@ def main(argv=None):
     pkistage.add_argument("--main-sha", required=True)
     pkistage.add_argument("--source-sha", required=True)
     pkistage.add_argument("--private-issue", type=int, required=True)
+    pkiexecute = sub.add_parser("execute-sealed-security")
+    pkiexecute.add_argument("packet")
+    pkiexecute.add_argument("--main-sha", required=True)
+    pkiexecute.add_argument("--packet-sha", required=True)
     for command in ("preflight-sealed-provisioning", "execute-sealed-provisioning"):
         provision = sub.add_parser(command)
         provision.add_argument("manifest")
@@ -360,6 +364,14 @@ def main(argv=None):
             print(canonical(verified).decode())
             return 0
         policy = authority()
+        if args.command == "execute-sealed-security":
+            from pathlib import Path
+
+            from postgres_manager.security.sealed_execution import execute_sealed_security
+
+            return execute_sealed_security(
+                api_client(), policy, Path(args.packet), args.main_sha, args.packet_sha
+            )
         if args.command == "stage-sealed-security":
             from pathlib import Path
 

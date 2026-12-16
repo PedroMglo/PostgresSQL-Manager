@@ -58,8 +58,15 @@ No ambiente privado, `preflight-sealed-security` reusa o binding PKI do
 Manager. A operação compara o pedido com o ficheiro na origem privada e com
 as referências do catálogo, a instância, o certificado público da CA e o
 fingerprint do CSR ou do certificado anterior. O SHA da origem tem de ser
-alcançável pela branch registada na política privada. Os diretórios indicados
-por `PGMANAGER_PKI_STATE` e `PGMANAGER_CLIENT_CA_ROOT` já devem existir.
+alcançável pela branch registada na política privada. O diretório
+`PGMANAGER_PKI_STATE` deve existir antes da pré-validação. O emissor vem do
+campo `client_ca_directory` da instância no catálogo privado. Quando esse
+campo está ausente, o Manager usa `PGMANAGER_CLIENT_CA_ROOT/<instância>`.
+O diretório selecionado deve existir. O digest do catálogo no pedido aprovado
+vincula o caminho declarado, que deve apontar diretamente ao emissor,
+livre de links simbólicos. O certificado da CA continua a ser validado pelo
+fingerprint do pedido. A resolução do diretório não cria o ledger OpenSSL nem
+move chaves.
 
 Para contas com um grant `CONNECT` gerido pelo PostgreSQL Manager, use
 `binding_kind: "connect"` e indique o ID do grant em `binding`. O catálogo
@@ -77,21 +84,32 @@ O resultado comprova a pré-validação em leitura. A emissão e a verificação
 
 ### Execução PKI na autoridade privada
 
-Com o job privado aprovado e `PGMANAGER_ENABLED` e
-`PGMANAGER_SEALED_SECURITY_ENABLED` definidos como `true` nesse destino, a
-operação `stage-sealed-security` reusa o executor, o journal e os recibos PKI.
-O código executado é o checkout limpo do SHA confirmado da `main` pública.
-O checkout de autoridade é a `main` do repositório privado do job e o issue
-canónico pertence a esse repositório. O comando utiliza a custódia, a CA e a
-chave de recibos já associadas à instância.
+Na autoridade privada, **PostgreSQL approved operation** oferece
+`execute-sealed-security` quando `POSTGRES_MANAGER_ENABLED` e
+`POSTGRES_SEALED_SECURITY_ENABLED` estão aprovadas e ativas. O código executado
+é o checkout limpo do SHA assinado fixado pelo repositório de autoridade. A
+revisão pública atual tem de incluir esse SHA, e os workflows da autoridade
+têm de corresponder ao código fixado. O checkout de autoridade é a `main` do
+repositório privado do job e o issue canónico pertence a esse repositório.
+
+No runner dedicado, configure `PGMANAGER_SEALED_SECURITY_ROOT` como diretório
+privado absoluto, fora dos dois checkouts. Prepare um ficheiro regular `0600`
+com `version: 1`, `envelope` com o pedido aprovado completo, `source_sha` com
+o SHA Git da origem privada e `issue` com o número do issue canónico. Calcule o
+digest canónico do objeto completo através de `administration.contracts.digest`.
+Guarde o ficheiro em `$PGMANAGER_SEALED_SECURITY_ROOT/<digest>.json` e indique
+apenas esse digest no campo `request_sha256` do workflow privado. O digest
+identifica o ficheiro da execução; a aprovação pública continua a identificar
+o envelope através de `sealed-commitment`.
 
 ~~~sh
-"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin stage-sealed-security \
-  "$ENVELOPE" --main-sha "$PUBLIC_MAIN_SHA" --source-sha "$PRIVATE_SOURCE_SHA" \
-  --private-issue "$PRIVATE_ISSUE"
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin execute-sealed-security \
+  "$PACKET" --main-sha "$PUBLIC_MAIN_SHA" --packet-sha "$PACKET_SHA"
 ~~~
 
-O executor confirma as duas revisões e o issue antes da escrita e novamente
+O job reusa o executor de `stage-sealed-security`, a custódia, a CA, o journal
+e a chave de recibos já associados à instância. O executor confirma as duas
+revisões e o issue antes da escrita e novamente
 antes da publicação do recibo privado. Uma reexecução do mesmo pedido retoma
 o journal da operação. Uma falha entre a emissão e o recibo pode deixar um
 certificado em custódia, que permanece por entregar até uma execução autorizada
