@@ -366,6 +366,10 @@ def main(argv=None):
         )
         if command == "verify-sealed-request":
             sealed.add_argument("--main-sha", required=True)
+    pkipre = sub.add_parser("preflight-sealed-security")
+    pkipre.add_argument("envelope")
+    pkipre.add_argument("--main-sha", required=True)
+    pkipre.add_argument("--source-sha", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
@@ -393,6 +397,23 @@ def main(argv=None):
             print(canonical(verified).decode())
             return 0
         policy = authority()
+        if args.command == "preflight-sealed-security":
+            from pathlib import Path
+
+            from postgres_manager.security.preflight import preflight_sealed_security
+
+            from .sealed_approvals import read_envelope
+
+            print_changes(
+                preflight_sealed_security(
+                    api_client(),
+                    policy,
+                    read_envelope(Path(args.envelope)),
+                    args.main_sha,
+                    args.source_sha,
+                )
+            )
+            return 0
         if args.command in ("sealed-commitment", "verify-sealed-request"):
             from pathlib import Path
 

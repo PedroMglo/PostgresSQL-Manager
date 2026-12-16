@@ -55,3 +55,26 @@ qualquer escrita. Revalidar a revisão pública imediatamente antes das
 alterações e publicar os recibos operacionais por canal privado. Exercitar a
 revogação, recuperação, expiração e o isolamento DEV/PRD com infraestrutura
 descartável antes de propor ativação para Knowledge DEV.
+
+### Pré-validação PKI em leitura
+
+No ambiente privado, `preflight-sealed-security` reusa o binding PKI do
+Manager. A operação compara o pedido com o ficheiro na origem privada e com
+as referências do catálogo, a instância, o certificado público da CA e o
+fingerprint do CSR ou do certificado anterior. O SHA da origem tem de ser
+alcançável pela branch registada na política privada. Os diretórios indicados
+por `PGMANAGER_PKI_STATE` e `PGMANAGER_CLIENT_CA_ROOT` já devem existir.
+
+Para contas com um grant `CONNECT` gerido pelo PostgreSQL Manager, use
+`binding_kind: "connect"` e indique o ID do grant em `binding`. O catálogo
+continua a validar o projeto, a instância, a base e a role com `LOGIN`. Os
+pedidos que referenciam bindings de execução existentes mantêm `binding_kind`
+omitido ou com o valor `"deployment"`.
+
+~~~sh
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin preflight-sealed-security \
+  "$ENVELOPE" --main-sha "$PUBLIC_MAIN_SHA" --source-sha "$PRIVATE_SOURCE_SHA"
+~~~
+
+O resultado comprova a pré-validação em leitura. A emissão e a verificação de
+`CONNECT` têm evidências próprias no fluxo de execução autorizado.
