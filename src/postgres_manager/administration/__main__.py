@@ -370,6 +370,11 @@ def main(argv=None):
     pkipre.add_argument("envelope")
     pkipre.add_argument("--main-sha", required=True)
     pkipre.add_argument("--source-sha", required=True)
+    pkistage = sub.add_parser("stage-sealed-security")
+    pkistage.add_argument("envelope")
+    pkistage.add_argument("--main-sha", required=True)
+    pkistage.add_argument("--source-sha", required=True)
+    pkistage.add_argument("--private-issue", type=int, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
@@ -397,6 +402,21 @@ def main(argv=None):
             print(canonical(verified).decode())
             return 0
         policy = authority()
+        if args.command == "stage-sealed-security":
+            from pathlib import Path
+
+            from postgres_manager.security.sealed_execution import stage_sealed_security
+
+            from .sealed_approvals import read_envelope
+
+            return stage_sealed_security(
+                api_client(),
+                policy,
+                read_envelope(Path(args.envelope)),
+                args.main_sha,
+                args.source_sha,
+                args.private_issue,
+            )
         if args.command == "preflight-sealed-security":
             from pathlib import Path
 
