@@ -3,14 +3,41 @@
 import os
 import re
 
-from scripts.pgmanager.contracts import ROOT, digest
-from scripts.pgmanager.git_state import authority_root, git, revision
+from scripts.pgmanager.contracts import ROOT, Invalid, digest
+from scripts.pgmanager.git_state import (
+    authority_root,
+    git,
+    revision,
+    verified_commit,
+    verify_authority_layout,
+)
 from scripts.pgmanager.github import assert_ticket, main_protection, report
 from scripts.pgmanager.postgres import Blocked
-from scripts.pgmanager.sealed_approvals import MANAGER, OID, code_git
+from scripts.pgmanager.sealed_approvals import HASH, MANAGER, OID, code_git, read_envelope
 
 from .preflight import qualify_sealed_security
 from .requests import stage_security_material
+
+
+def execute_sealed_security(api, policy, packet_path, snapshot, packet_sha):
+    if not HASH.fullmatch(packet_sha) or packet_path.is_relative_to(authority_root()):
+        raise Invalid("O job PKI exige um digest e um pedido fora da autoridade Git")
+    packet = read_envelope(packet_path)
+    if (
+        not isinstance(packet, dict)
+        or packet.keys() != {"version", "envelope", "source_sha", "issue"}
+        or type(packet["version"]) is not int
+        or packet["version"] != 1
+        or not isinstance(packet["source_sha"], str)
+        or not OID.fullmatch(packet["source_sha"])
+        or type(packet["issue"]) is not int
+        or packet["issue"] < 1
+        or digest(packet) != packet_sha
+    ):
+        raise Invalid("O pedido PKI privado diverge do contrato ou digest selecionado")
+    return stage_sealed_security(
+        api, policy, packet["envelope"], snapshot, packet["source_sha"], packet["issue"]
+    )
 
 
 def stage_sealed_security(api, policy, envelope, snapshot, source_revision, issue):
@@ -26,14 +53,17 @@ def stage_sealed_security(api, policy, envelope, snapshot, source_revision, issu
     ):
         raise Blocked("A execução PKI selada exige um job da autoridade privada e opt-in")
     private_revision = revision()
+    code = code_git("rev-parse", "HEAD").decode().strip()
     if (
         os.environ.get("GITHUB_SHA") != private_revision
         or not OID.fullmatch(snapshot)
-        or code_git("rev-parse", "HEAD").decode().strip() != snapshot
+        or code_git("merge-base", code, snapshot).decode().strip() != code
+        or not verified_commit(api, MANAGER, code)
         or code_git("status", "--porcelain", "--untracked-files=all", "--ignored")
         or git("status", "--porcelain", "--untracked-files=all", "--ignored")
     ):
         raise Blocked("A execução PKI selada exige checkouts fixados e código limpo")
+    verify_authority_layout(policy)
 
     qualified = qualify_sealed_security(api, policy, envelope, snapshot, source_revision)
     grant = {

@@ -11,7 +11,7 @@ from scripts.pgmanager.sealed_approvals import OID, private_commitment, verify_p
 
 from ..catalog import Catalog
 from ..operations.authority import private_input
-from .requests import security_binding, security_material
+from .requests import approved_directory, client_ca_directory, security_binding, security_material
 
 
 @dataclass(frozen=True)
@@ -22,18 +22,6 @@ class QualifiedSecurityRequest:
     role: dict
     ca: Path
     directory: Path
-
-
-def approved_directory(path):
-    if (
-        not path.is_absolute()
-        or path.resolve(strict=True) != path
-        or not path.is_dir()
-        or path.stat().st_uid != os.getuid()
-        or path.stat().st_mode & 0o077
-    ):
-        raise Invalid("A verificação requer um diretório privado já preparado")
-    return path
 
 
 def private_source(api, policy, item, source_revision):
@@ -74,7 +62,7 @@ def qualify_sealed_security(api, policy, envelope, snapshot, source_revision):
     ):
         raise Invalid("O catálogo privado ou a instância divergem do pedido aprovado")
     role = security_binding(catalog, instance, spec, source["repository"])
-    ca = approved_directory(Path(os.environ["PGMANAGER_CLIENT_CA_ROOT"]) / instance["id"])
+    ca = client_ca_directory(instance)
     directory = approved_directory(Path(os.environ["PGMANAGER_PKI_STATE"]))
     return QualifiedSecurityRequest(proof, item, source, role, ca, directory)
 

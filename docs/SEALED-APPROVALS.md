@@ -44,14 +44,13 @@ aprovação. A retirada pela `main` impede a utilização da impressão digital,
 incluindo uma tentativa posterior de a reintroduzir. Uma nova aprovação exige
 um envelope com outro `nonce` e um novo PR.
 
-## Integração operacional pendente
+## Integração operacional
 
-O ensaio valida proveniência e âmbito. A operação PKI usa a mesma revisão no
-PRE e antes de emitir o recibo no job privado. Para aplicar provisão e grants
-pela mesma via, integrar a prova no reconciliador e validar dependências,
-catálogo, identidade física e transições antes da escrita. Exercitar revogação,
-recuperação e isolamento DEV/PRD com infraestrutura descartável antes de ativar
-uma dessas operações em Knowledge DEV.
+No job privado, o PKI e o reconciliador confirmam a revisão no PRE e antes da
+publicação dos recibos. O provisionamento valida as dependências e o catálogo
+antes de abrir a ligação e confirma a identidade PostgreSQL antes de escrever.
+O uso operacional depende das provas de revogação, recuperação e isolamento
+DEV/PRD no destino autorizado.
 
 ### Pré-validação PKI em leitura
 
@@ -59,8 +58,15 @@ No ambiente privado, `preflight-sealed-security` reusa o binding PKI do
 Manager. A operação compara o pedido com o ficheiro na origem privada e com
 as referências do catálogo, a instância, o certificado público da CA e o
 fingerprint do CSR ou do certificado anterior. O SHA da origem tem de ser
-alcançável pela branch registada na política privada. Os diretórios indicados
-por `PGMANAGER_PKI_STATE` e `PGMANAGER_CLIENT_CA_ROOT` já devem existir.
+alcançável pela branch registada na política privada. O diretório
+`PGMANAGER_PKI_STATE` deve existir antes da pré-validação. O emissor vem do
+campo `client_ca_directory` da instância no catálogo privado. Quando esse
+campo está ausente, o Manager usa `PGMANAGER_CLIENT_CA_ROOT/<instância>`.
+O diretório selecionado deve existir. O digest do catálogo no pedido aprovado
+vincula o caminho declarado, que deve apontar diretamente ao emissor,
+livre de links simbólicos. O certificado da CA continua a ser validado pelo
+fingerprint do pedido. A resolução do diretório não cria o ledger OpenSSL nem
+move chaves.
 
 Para contas com um grant `CONNECT` gerido pelo PostgreSQL Manager, use
 `binding_kind: "connect"` e indique o ID do grant em `binding`. O catálogo
@@ -78,21 +84,32 @@ O resultado comprova a pré-validação em leitura. A emissão e a verificação
 
 ### Execução PKI na autoridade privada
 
-Com o job privado aprovado e `PGMANAGER_ENABLED` e
-`PGMANAGER_SEALED_SECURITY_ENABLED` definidos como `true` nesse destino, a
-operação `stage-sealed-security` reusa o executor, o journal e os recibos PKI.
-O código executado é o checkout limpo do SHA confirmado da `main` pública.
-O checkout de autoridade é a `main` do repositório privado do job e o issue
-canónico pertence a esse repositório. O comando utiliza a custódia, a CA e a
-chave de recibos já associadas à instância.
+Na autoridade privada, **PostgreSQL approved operation** oferece
+`execute-sealed-security` quando `POSTGRES_MANAGER_ENABLED` e
+`POSTGRES_SEALED_SECURITY_ENABLED` estão aprovadas e ativas. O código executado
+é o checkout limpo do SHA assinado fixado pelo repositório de autoridade. A
+revisão pública atual tem de incluir esse SHA, e os workflows da autoridade
+têm de corresponder ao código fixado. O checkout de autoridade é a `main` do
+repositório privado do job e o issue canónico pertence a esse repositório.
+
+No runner dedicado, configure `PGMANAGER_SEALED_SECURITY_ROOT` como diretório
+privado absoluto, fora dos dois checkouts. Prepare um ficheiro regular `0600`
+com `version: 1`, `envelope` com o pedido aprovado completo, `source_sha` com
+o SHA Git da origem privada e `issue` com o número do issue canónico. Calcule o
+digest canónico do objeto completo através de `administration.contracts.digest`.
+Guarde o ficheiro em `$PGMANAGER_SEALED_SECURITY_ROOT/<digest>.json` e indique
+apenas esse digest no campo `request_sha256` do workflow privado. O digest
+identifica o ficheiro da execução; a aprovação pública continua a identificar
+o envelope através de `sealed-commitment`.
 
 ~~~sh
-"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin stage-sealed-security \
-  "$ENVELOPE" --main-sha "$PUBLIC_MAIN_SHA" --source-sha "$PRIVATE_SOURCE_SHA" \
-  --private-issue "$PRIVATE_ISSUE"
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin execute-sealed-security \
+  "$PACKET" --main-sha "$PUBLIC_MAIN_SHA" --packet-sha "$PACKET_SHA"
 ~~~
 
-O executor confirma as duas revisões e o issue antes da escrita e novamente
+O job reusa o executor de `stage-sealed-security`, a custódia, a CA, o journal
+e a chave de recibos já associados à instância. O executor confirma as duas
+revisões e o issue antes da escrita e novamente
 antes da publicação do recibo privado. Uma reexecução do mesmo pedido retoma
 o journal da operação. Uma falha entre a emissão e o recibo pode deixar um
 certificado em custódia, que permanece por entregar até uma execução autorizada
@@ -100,3 +117,58 @@ confirmar o resultado. O recibo PKI identifica a instância e a aprovação púb
 O teste TLS no consumidor e o recibo PostgreSQL `CONNECT` continuam a ser provas
 separadas. A instalação e a autorização do job operacional seguem o processo
 privado da plataforma.
+
+### Pré-validação de um lote de provisionamento
+
+Na autoridade privada, guarde um manifesto `0600` com `version: 1` e a lista
+`requests`. Cada entrada identifica `request_sha256`, o `issue` canónico e a
+`source` com `repository`, `commit` e `path`, tal como no contrato de decisão
+v1. Guarde cada envelope com ação `reconcile` em `<request_sha256>.json` no
+mesmo diretório. A política e o catálogo privados devem apontar para a instância
+e o ambiente pretendidos.
+
+~~~sh
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin preflight-sealed-provisioning \
+  "$MANIFEST" --main-sha "$PUBLIC_MAIN_SHA"
+~~~
+
+O Manager valida cada origem, issue e compromisso, confere os pedidos com o
+catálogo privado e resolve a ordem através do grafo nativo. Uma dependência
+ausente bloqueia o lote. O comando devolve a contagem e o digest da ordem sem
+abrir uma ligação PostgreSQL. O passo de execução continua a exigir os gates
+próprios do reconciliador.
+
+### Execução de um lote de provisionamento
+
+O job privado aprovado define `PGMANAGER_ENABLED` e
+`PGMANAGER_SEALED_PROVISIONING_ENABLED` como `true`. Utiliza o mesmo DSN,
+identidade PostgreSQL, lock de escrita e chave de recibos do reconciliador.
+O catálogo e o manifesto ficam fora dos checkouts, em ficheiros privados.
+O código fixado pela autoridade deve ter assinatura verificada e pertencer
+ao histórico da revisão pública atual que contém as aprovações.
+Na autoridade privada, **PostgreSQL approved operation** usa a opção
+`execute-sealed-provisioning` e recebe como entrada o digest canónico do
+manifesto. No runner, o lote fica em
+`$PGMANAGER_SEALED_PROVISIONING_ROOT/<digest>/manifest.json`, com os envelopes
+no mesmo diretório. A política do runner precisa da revisão pública no
+histórico Git local, mantendo o código executado fixado na revisão aprovada.
+
+~~~sh
+"$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin execute-sealed-provisioning \
+  "$MANIFEST" --main-sha "$PUBLIC_MAIN_SHA" --manifest-sha "$MANIFEST_SHA"
+~~~
+
+O executor valida o lote completo antes da ligação. O reconciliador verifica
+as revisões durante a aplicação, regista o resultado por pedido e assina o
+recibo após POST. Cada recibo inclui a revisão pública e o PR da aprovação,
+e só é publicado no issue canónico privado. Em caso de interrupção, repetir
+o lote autorizado retoma os passos pendentes e verifica os efeitos já aplicados.
+Retirar uma aprovação pública impede futuras aplicações do pedido. Para
+revogar operacionalmente um grant, conservar o pedido, o envelope e as
+dependências no lote e acrescentar o seu `request_sha256` à lista opcional
+`withdrawals`. O Manager verifica a adição original e a remoção definitiva
+na `main` protegida, antes de usar a revogação nativa e publicar a evidência
+PRE e POST no issue privado. A mudança efetiva da ACL ocorre na execução do
+lote. O lote de retirada aceita apenas grants e conserva
+os recursos duráveis. Manter a política privada e os pedidos originais
+disponíveis pelo menos até concluir a retirada operacional.

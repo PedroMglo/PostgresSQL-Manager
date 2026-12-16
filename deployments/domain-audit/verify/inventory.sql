@@ -1,0 +1,10 @@
+BEGIN;
+SELECT schema_name, table_name, dataset_id FROM audit.inventory_scope LIMIT 0;
+SELECT dataset_id, relation_kind FROM audit.v_table_inventory LIMIT 0;
+SELECT dataset_id, ordinal, data_type FROM audit.v_column_inventory LIMIT 0;
+SELECT dataset_id, constraint_type, validated FROM audit.v_constraints LIMIT 0;
+SELECT dataset_id, estimated_live_rows, database_stats_reset FROM audit.v_table_statistics LIMIT 0;
+SELECT parent_dataset_id, dataset_id, is_leaf FROM audit.v_partition_statistics LIMIT 0;
+SELECT dataset_id, index_name, scans_since_reset FROM audit.v_index_statistics LIMIT 0;
+SELECT dataset_id, table_bytes, index_bytes FROM audit.v_storage_usage LIMIT 0;
+ROLLBACK;

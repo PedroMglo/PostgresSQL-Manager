@@ -60,26 +60,36 @@ for environment in dev prd; do
     done
     docker exec -i "$container" psql -h "$socket" -U postgres -v ON_ERROR_STOP=1 <<'SQL'
 CREATE ROLE example__deploy LOGIN;
+CREATE ROLE example__audit LOGIN;
 CREATE ROLE example__owner;
 CREATE DATABASE example__app OWNER example__owner;
 \connect example__app
 REVOKE ALL ON DATABASE example__app FROM PUBLIC;
 GRANT CONNECT, CREATE ON DATABASE example__app TO example__deploy;
+GRANT CONNECT, CREATE ON DATABASE example__app TO example__audit;
 CREATE SCHEMA fixture AUTHORIZATION example__deploy;
 CREATE SCHEMA fixture_registry AUTHORIZATION example__deploy;
+CREATE SCHEMA audit AUTHORIZATION example__audit;
+CREATE SCHEMA audit_registry AUTHORIZATION example__audit;
 CREATE SCHEMA other;
 CREATE TABLE other.items(id bigint);
 GRANT EXECUTE ON FUNCTION pg_control_system() TO example__deploy;
 SQL
     printf '[%s-release]\nhost=%s\nport=5432\nuser=example__deploy\ndbname=%s\n' \
         "$environment" "$socket" "$database" >> "$PGSERVICEFILE"
+    printf '[%s-audit]\nhost=%s\nport=5432\nuser=example__audit\ndbname=%s\n' \
+        "$environment" "$socket" "$database" >> "$PGSERVICEFILE"
     (
         cd "$bootstrap"
         PGSERVICE="$environment-release" SQITCH_CONFIG="$bootstrap/sqitch.conf" \
             sqitch deploy --target "db:pg:///$database" --verify
+        sed 's/fixture_registry/audit_registry/' sqitch.conf > audit.conf
+        PGSERVICE="$environment-audit" SQITCH_CONFIG="$bootstrap/audit.conf" \
+            sqitch deploy --target "db:pg:///$database" --verify
     )
     docker exec "$container" psql -h "$socket" -U postgres -d "$database" -v ON_ERROR_STOP=1 \
-        -c "REVOKE CREATE ON DATABASE example__app FROM example__deploy"
+        -c "REVOKE CREATE ON DATABASE example__app FROM example__deploy, example__audit"
 done
 
 PYTHONPATH="$root:$root/src" python "$root/tests/release_smoke.py" "$fixture"
+PYTHONPATH="$root:$root/src" python "$root/tests/domain_audit_smoke.py" "$fixture" "$database"
