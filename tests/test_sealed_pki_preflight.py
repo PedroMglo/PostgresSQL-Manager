@@ -225,7 +225,6 @@ class PkiPreflight(unittest.TestCase):
                 self.assertFalse((ca / "index.txt").exists())
                 material.write_bytes(approved_csr)
                 (ca / "ca.key").chmod(0o600)
-                (ca / "index.txt").touch()
                 (ca / "serial").write_text("01\n")
                 (ca / "crlnumber").write_text("01\n")
                 (ca / "issued").mkdir(mode=0o700)
@@ -300,7 +299,18 @@ class PkiPreflight(unittest.TestCase):
                     with self.assertRaisesRegex(Blocked, "before issuing"):
                         execute()
                     self.assertFalse((inbox / f".{native_sha}.lock").exists())
-                    protected_tip.side_effect = [None, None, Blocked("main changed after issuing")]
+                    protected_tip.side_effect = None
+                    with self.assertRaisesRegex(ValueError, "Estado da CA incompleto"):
+                        execute()
+                    self.assertFalse(journal.exists())
+                    self.assertEqual(list((ca / "issued").iterdir()), [])
+                    (ca / "index.txt").touch()
+                    protected_tip.side_effect = [
+                        None,
+                        None,
+                        None,
+                        Blocked("main changed after issuing"),
+                    ]
                     with self.assertRaisesRegex(Blocked, "main changed"):
                         execute()
                     self.assertEqual(len(list((ca / "issued").glob("*.pem"))), 1)
