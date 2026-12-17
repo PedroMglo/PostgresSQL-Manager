@@ -8,7 +8,7 @@ from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .contracts import DEDICATED, Invalid, digest, load, request
-from .git_state import decision_path, path_for, validate_decision, verified_commit
+from .git_state import decision_path, path_for, request_prefix, validate_decision, verified_commit
 
 BOT = "github-actions[bot]"
 PUBLIC_MANAGER = "PedroMglo/PostgresSQL-Manager"
@@ -150,7 +150,7 @@ def require_private_catalog_authority(api, policy):
 
 def remote_request(api, source, *, policy=None):
     value = request(remote_json(api, source), policy=policy)
-    if source["path"] != path_for(value):
+    if source["path"] != path_for(value, policy):
         raise Invalid("Origem e identidade divergem")
     return value
 
@@ -262,7 +262,7 @@ def discover(api, policy):
         tree = reader.get(f"repos/{repo}/git/trees/{commit}?recursive=1")
         if tree["truncated"]:
             raise GitHubError("Árvore Git truncada")
-        prefix = f"requests/{project}/"
+        prefix = request_prefix(policy, project)
         for entry in tree["tree"]:
             path = entry["path"]
             if not (path.startswith(prefix) and path.endswith(".json")):

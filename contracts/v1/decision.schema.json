@@ -48,7 +48,7 @@
         },
         "path": {
           "type": "string",
-          "pattern": "^requests/[a-z][a-z0-9_]{0,62}/[a-z][a-z0-9_]{0,62}\\.json(?![\\s\\S])"
+          "pattern": "^requests/(?:(?:dev|prd)/)?[a-z][a-z0-9_]{0,62}/[a-z][a-z0-9_]{0,62}\\.json(?![\\s\\S])"
         }
       }
     },
