@@ -18,6 +18,7 @@ from scripts.pgmanager.contracts import (
     plan,
     read,
     request,
+    validate,
 )
 from scripts.pgmanager.git_state import (
     AUTHORITY_FILES,
@@ -208,6 +209,95 @@ class AirflowDiscovery(unittest.TestCase):
             f"repos/{self.origin}/git/trees/{self.tip}?recursive=1",
             [call.args[0] for call in self.api.get.call_args_list],
         )
+
+    def test_shared_airflow_revision_keeps_legacy_dev_and_selects_only_prd_requests(self):
+        prod_path = "requests/prd/demo/writer_connect.json"
+        dev_scoped_path = "requests/dev/demo/writer_connect.json"
+        prod_item = self.item | {"spec": self.item["spec"] | {"database": "demo__production"}}
+        prod_policy = copy.deepcopy(self.policy)
+        prod_policy.update(environment="prd", instance="cluster_prd")
+        prod_policy["projects"]["demo"].update(branch="main", request_layout="environment")
+        prod_manifest = self.manifest | {"environment": "production", "branch": "main"}
+        repo = f"repos/{self.origin}"
+        tree = self.replies[f"{repo}/git/trees/{self.pinned}?recursive=1"]["tree"]
+        tree.extend({"mode": "100644", "path": path} for path in (prod_path, dev_scoped_path))
+        self.replies |= {
+            f"{repo}/branches/main": {"commit": {"sha": self.tip}},
+            f"{repo}/contents/{prod_path}?ref={self.pinned}": self.blob(prod_item),
+            f"repos/{self.airflow}/contents/projects/prd/demo-pipelines.json?ref={self.main}": self.blob(
+                prod_manifest
+            ),
+        }
+        validate(prod_policy, "policy")
+        self.assertEqual(
+            github.discover(self.api, self.policy), {digest(self.item): (self.item, self.source)}
+        )
+        prod_found = github.discover(self.api, prod_policy)
+        self.assertEqual(
+            prod_found, {digest(prod_item): (prod_item, self.source | {"path": prod_path})}
+        )
+        self.assertNotIn(
+            f"{repo}/contents/{dev_scoped_path}?ref={self.pinned}",
+            [call.args[0] for call in self.api.get.call_args_list],
+        )
+        for path in (self.path, dev_scoped_path):
+            source = self.source | {"path": path}
+            decision = {
+                "version": 1,
+                "action": "approve",
+                "issue": 10,
+                "request_sha256": digest(self.item),
+                "source": source,
+                "request": self.item,
+            }
+            with self.subTest(path=path), self.assertRaisesRegex(Invalid, "fora da autoridade"):
+                validate_decision(decision, prod_policy)
+        del prod_policy["environment"]
+        with self.assertRaisesRegex(Invalid, "ambiente explícito"):
+            github.remote_request(self.api, self.source | {"path": prod_path}, policy=prod_policy)
+
+    def test_shared_revision_preserves_old_dev_ticket_when_the_payload_is_identical(self):
+        old = "e" * 40
+        historical = self.source | {"commit": old}
+        sha = digest(self.item)
+        historical_decision = {
+            "version": 1,
+            "action": "approve",
+            "issue": 10,
+            "request_sha256": sha,
+            "source": historical,
+            "request": self.item,
+        }
+        self.replies |= {
+            f"repos/{self.origin}/compare/{old}...{self.tip}": {"merge_base_commit": {"sha": old}},
+            f"repos/{self.origin}/contents/{self.path}?ref={old}": self.blob(self.item),
+        }
+        github.validate_origin(self.api, historical_decision, self.policy)
+        author = {"login": github.BOT}
+        issue = {
+            "number": 10,
+            "id": 110,
+            "user": author,
+            "state": "closed",
+            "labels": [{"name": "pg-state:VERIFIED"}],
+            "body": github.issue_body(sha, self.item, historical),
+        }
+        parent = {"number": 2, "user": author, "body": "<!-- postgres-project:v1 demo -->"}
+        self.api.pages.side_effect = {
+            f"repos/{self.policy['repository']}/issues?state=all": [parent, issue],
+            f"repos/{self.policy['repository']}/issues/2/sub_issues": [issue],
+        }.__getitem__
+        self.assertEqual(
+            github.publish(self.api, self.policy, github.discover(self.api, self.policy)),
+            {sha: issue},
+        )
+        self.api.send.assert_not_called()
+        github.assert_ticket(issue, historical_decision)
+        self.replies[f"repos/{self.origin}/contents/{self.path}?ref={self.pinned}"] = self.blob(
+            self.item | {"spec": self.item["spec"] | {"privilege": "TEMPORARY"}}
+        )
+        with self.assertRaisesRegex(Invalid, "fora do manifesto Airflow"):
+            github.validate_origin(self.api, historical_decision, self.policy)
 
     def test_disabled_wrong_environment_and_unprotected_manifest(self):
         self.manifest["enabled"] = False

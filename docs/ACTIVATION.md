@@ -140,6 +140,17 @@ manifesto Airflow). O `repository` e a `branch` do registo exterior continuam a
 identificar a origem do consumidor, incluindo o diretório `requests/<project>/`.
 Use a identidade PostgreSQL do projeto neste diretório.
 
+Se DEV e PRD selecionarem o mesmo SHA Airflow e precisarem de pedidos físicos
+independentes, configure `request_layout: "environment"` no projeto da
+autoridade que usa o diretório `requests/<dev|prd>/<project>/`. O ambiente vem
+sempre da política da autoridade. A descoberta, as decisões e a leitura da
+origem usam exclusivamente o diretório selecionado. É possível manter
+`requests/<project>/` na autoridade já em operação para preservar as origens
+imutáveis e os recibos existentes, enquanto a outra autoridade usa o layout
+por ambiente. Para uma revisão comum, preserve o conteúdo dos pedidos antigos
+que continuam aplicáveis. A promoção Airflow e as aprovações PostgreSQL
+continuam a ser processos próprios de cada ambiente.
+
 **PostgreSQL requests** lê o manifesto da main Airflow protegida e assinada.
 Descobre no SHA selecionado os pedidos declarativos publicados pelo consumidor
 e abre os issues canónicos no PostgreSQL Manager. A agenda existente recupera

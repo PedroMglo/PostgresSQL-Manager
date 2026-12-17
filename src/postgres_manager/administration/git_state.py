@@ -54,6 +54,8 @@ def authority():
         raise Invalid("A autoridade exige policies/authority.json sem ligações simbólicas")
     policy = read(path)
     validate(policy, "policy")
+    for project_id in policy["projects"]:
+        request_prefix(policy, project_id)
     return policy
 
 
@@ -89,8 +91,20 @@ def verify_authority_layout(policy):
         raise Invalid("A autoridade exige CODEOWNERS")
 
 
-def path_for(item):
-    return f"requests/{item['project']}/{item['id']}.json"
+def request_prefix(policy, project_id):
+    if (
+        policy is None
+        or policy.get("projects", {}).get(project_id, {}).get("request_layout") != "environment"
+    ):
+        return f"requests/{project_id}/"
+    environment = policy.get("environment")
+    if environment not in {"dev", "prd"}:
+        raise Invalid("Origem por ambiente exige ambiente explícito na autoridade")
+    return f"requests/{environment}/{project_id}/"
+
+
+def path_for(item, policy=None):
+    return f"{request_prefix(policy, item['project'])}{item['id']}.json"
 
 
 def decision_path(value):
@@ -105,7 +119,7 @@ def validate_decision(value, policy):
     if (
         not project
         or value["source"]["repository"] != project["repository"]
-        or value["source"]["path"] != path_for(item)
+        or value["source"]["path"] != path_for(item, policy)
         or digest(item) != value["request_sha256"]
     ):
         raise Invalid("Decisão fora da autoridade ou do hash da origem")
@@ -132,9 +146,9 @@ def load_tree(policy):
         value = request(read(path), policy=policy)
         project = policy["projects"].get(value["project"])
         if (
-            rel != path_for(value)
+            rel != path_for(value, policy)
             or not project
-            or {k: v for k, v in project.items() if k != "catalog_scope"}
+            or {k: v for k, v in project.items() if k not in {"catalog_scope", "request_layout"}}
             != {"repository": policy["repository"], "branch": "main"}
         ):
             raise Invalid("Origem local do pedido não registada")

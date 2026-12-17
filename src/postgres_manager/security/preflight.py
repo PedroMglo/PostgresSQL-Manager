@@ -38,7 +38,7 @@ def private_source(api, policy, item, source_revision):
     if reader.get(f"repos/{repository}").get("visibility") != "private":
         raise Invalid("A operação PKI exige um pedido custodiado em repositório privado")
     require_ancestor(reader, repository, source_revision, tracking_tip(reader, origin))
-    source = {"repository": repository, "commit": source_revision, "path": path_for(item)}
+    source = {"repository": repository, "commit": source_revision, "path": path_for(item, policy)}
     if remote_request(reader, source, policy=policy) != item:
         raise Invalid("O pedido na origem privada diverge do envelope aprovado")
     return source
