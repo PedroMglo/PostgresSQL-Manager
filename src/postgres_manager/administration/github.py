@@ -11,6 +11,7 @@ from .contracts import DEDICATED, Invalid, digest, load, request
 from .git_state import decision_path, path_for, validate_decision, verified_commit
 
 BOT = "github-actions[bot]"
+PUBLIC_MANAGER = "PedroMglo/PostgresSQL-Manager"
 SHA = r"[0-9a-f]{64}"
 MANAGED = r"<!-- postgres-request:v1 (" + SHA + r") ([a-f0-9]{40}) -->"
 PARENT = r"<!-- postgres-project:v1 ([a-z][a-z0-9]{1,19}) -->"
@@ -27,21 +28,29 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, token, *, consumer_token=None):
+    def __init__(self, token, *, consumer_token=None, public_approval_token=None):
         if not token:
             raise GitHubError("Credencial GitHub em falta")
         self.token = token
         self.consumer_reader = GitHub(consumer_token) if consumer_token else None
+        self.public_approval_token = public_approval_token
 
     def send(self, method, path, body=None, *, api_version="2022-11-28"):
         if not re.fullmatch(r"[a-zA-Z0-9_?=./%&+,-]+", path) or ".." in path.split("/"):
             raise Invalid("Caminho GitHub inválido")
+        public_root = f"repos/{PUBLIC_MANAGER}"
+        public_read = method == "GET" and (
+            path == public_root or path.startswith(public_root + "/")
+        )
+        token = (
+            self.public_approval_token if public_read and self.public_approval_token else self.token
+        )
         req = Request(
             "https://api.github.com/" + path,
             data=json.dumps(body).encode() if body is not None else None,
             headers={
                 "Accept": "application/vnd.github+json",
-                "Authorization": "Bearer " + self.token,
+                "Authorization": "Bearer " + token,
                 "X-GitHub-Api-Version": api_version,
                 "Content-Type": "application/json",
             },
@@ -54,6 +63,10 @@ class GitHub:
                     raise GitHubError("Resposta GitHub excede o limite")
                 return json.loads(raw) if raw else None
         except HTTPError as error:
+            if public_read:
+                raise GitHubError(
+                    f"GitHub recusou leitura do Manager público (HTTP {error.code})"
+                ) from None
             raise GitHubError(f"GitHub respondeu HTTP {error.code}") from None
         except (URLError, TimeoutError):
             raise GitHubError("Falhou ligação a GitHub") from None

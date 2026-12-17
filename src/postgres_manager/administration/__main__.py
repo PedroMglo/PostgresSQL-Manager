@@ -42,7 +42,22 @@ from .reconcile import reconcile_and_report, reconciliation_failed
 
 
 def api_client():
-    return GitHub(os.environ.get("GH_TOKEN"), consumer_token=os.environ.get("CONSUMER_READ_TOKEN"))
+    public_token = None
+    name = "PGMANAGER_PUBLIC_APPROVAL_TOKEN_FILE"
+    if name in os.environ:
+        from postgres_manager.operations.authority import private_input
+
+        with private_input(name).open("rb") as stream:
+            raw = stream.read(1025)
+        credential = raw.strip()
+        if len(raw) > 1024 or not re.fullmatch(rb"[!-~]+", credential):
+            raise Blocked("Credencial de leitura do Manager público inválida")
+        public_token = credential.decode("ascii")
+    return GitHub(
+        os.environ.get("GH_TOKEN"),
+        consumer_token=os.environ.get("CONSUMER_READ_TOKEN"),
+        public_approval_token=public_token,
+    )
 
 
 def check_pull(api, policy, number, expected_head):

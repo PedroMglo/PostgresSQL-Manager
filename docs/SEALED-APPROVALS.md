@@ -151,6 +151,14 @@ O job privado aprovado define `PGMANAGER_ENABLED` e
 `PGMANAGER_SEALED_PROVISIONING_ENABLED` como `true`. Utiliza o mesmo DSN,
 identidade PostgreSQL, lock de escrita e chave de recibos do reconciliador.
 O catálogo e o manifesto ficam fora dos checkouts, em ficheiros privados.
+Se o token da autoridade privada não puder ler a proveniência no repositório
+público do Manager, forneça `PGMANAGER_PUBLIC_APPROVAL_TOKEN_FILE` no runner.
+O ficheiro `0600` deve pertencer ao utilizador do executor. Use um token
+efémero da instalação da App limitado ao repositório público do Manager, com
+`Metadata`, `Contents` e `Pull requests` em leitura. O Manager usa esse token
+apenas em pedidos `GET` desse repositório. A emissão fica no operador e o
+token deve ser revogado no fim do job. O GitHub token da autoridade mantém
+a publicação dos recibos no repositório privado.
 O código fixado pela autoridade deve ter assinatura verificada e pertencer
 ao histórico da revisão pública atual que contém as aprovações.
 Na autoridade privada, **PostgreSQL approved operation** usa a opção
