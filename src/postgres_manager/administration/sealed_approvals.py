@@ -10,9 +10,9 @@ from pathlib import Path
 
 from .contracts import DEDICATED, ROOT, Invalid, digest, load, request, validate
 from .git_state import protected_review, verified_commit
+from .github import PUBLIC_MANAGER as MANAGER
 from .github import main_protection
 
-MANAGER = "PedroMglo/PostgresSQL-Manager"
 DIRECTORY = "sealed-approvals/"
 HASH = re.compile(r"[0-9a-f]{64}")
 OID = re.compile(r"[0-9a-f]{40}")

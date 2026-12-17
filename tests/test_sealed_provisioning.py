@@ -5,8 +5,9 @@ from base64 import b64encode
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from scripts.pgmanager.__main__ import api_client
 from scripts.pgmanager.contracts import ROOT, Invalid, digest, read
-from scripts.pgmanager.github import BOT, issue_body
+from scripts.pgmanager.github import BOT, PUBLIC_MANAGER, issue_body
 from scripts.pgmanager.postgres import Blocked
 from scripts.pgmanager.sealed_provisioning import (
     execute_sealed_provisioning,
@@ -18,6 +19,48 @@ from postgres_manager.catalog.provisioning import catalog_scope, provisioning_re
 
 
 class ProvisioningPreflight(unittest.TestCase):
+    def test_public_approval_reader_does_not_replace_private_credentials(self):
+        with tempfile.TemporaryDirectory() as area:
+            token = Path(area) / "approval-token"
+            token.write_text("public-proof-token\n")
+            token.chmod(0o600)
+            with (
+                patch.dict(
+                    "os.environ",
+                    {
+                        "GH_TOKEN": "private-authority-token",
+                        "CONSUMER_READ_TOKEN": "private-consumer-token",
+                        "PGMANAGER_PUBLIC_APPROVAL_TOKEN_FILE": str(token),
+                    },
+                ),
+                patch("scripts.pgmanager.github.build_opener") as open_api,
+            ):
+                connection = open_api.return_value.open
+                connection.return_value.__enter__.return_value.read.return_value = b"{}"
+                client = api_client()
+                public = f"repos/{PUBLIC_MANAGER}"
+                cases = (
+                    (client, "GET", f"{public}/branches/main", "public-proof-token"),
+                    (client, "GET", public, "public-proof-token"),
+                    (client, "GET", f"{public}-other/pulls/1", "private-authority-token"),
+                    (client, "POST", f"{public}/issues/1/comments", "private-authority-token"),
+                    (
+                        client,
+                        "POST",
+                        "repos/org/private/issues/1/comments",
+                        "private-authority-token",
+                    ),
+                    (client.consumer_reader, "GET", "repos/org/consumer", "private-consumer-token"),
+                )
+                for reader, method, path, expected in cases:
+                    with self.subTest(method=method, path=path):
+                        reader.send(method, path)
+                        sent = connection.call_args.args[0]
+                        self.assertEqual(sent.get_header("Authorization"), f"Bearer {expected}")
+                token.chmod(0o644)
+                with self.assertRaisesRegex(Blocked, "privada"):
+                    api_client()
+
     def test_apply_checks_job_and_private_revision_before_reconciliation(self):
         authority = "fixture/authority"
         public, private, code = "a" * 40, "b" * 40, "d" * 40
