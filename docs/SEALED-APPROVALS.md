@@ -138,6 +138,13 @@ ausente bloqueia o lote. O comando devolve a contagem e o digest da ordem sem
 abrir uma ligação PostgreSQL. O passo de execução continua a exigir os gates
 próprios do reconciliador.
 
+Um catálogo `new-only` pode abranger apenas os projetos do lote. Para cada
+projeto do lote, o Manager exige o âmbito completo aprovado na autoridade
+e recompila os pedidos a partir do catálogo antes de aceitar os respetivos
+hashes. Também confere o âmbito protegido de outros projetos que o catálogo
+inclua. Um projeto registado na autoridade pode ter o seu próprio catálogo e
+calendário de provisionamento.
+
 ### Execução de um lote de provisionamento
 
 O job privado aprovado define `PGMANAGER_ENABLED` e

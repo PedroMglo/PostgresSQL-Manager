@@ -43,7 +43,10 @@ def authorize_provisioning(catalog, policy, approvals, system_identifier):
         for project in catalog.items["projects"].values()
         if project["environment"] == environment and "request_project" in project
     }
+    requested_projects = {approval["request"]["project"] for approval in approvals.values()}
     for key, entry in scopes.items():
+        if key not in projects and key not in requested_projects:
+            continue
         project = projects.get(key)
         if (
             not project

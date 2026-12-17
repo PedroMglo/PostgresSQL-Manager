@@ -88,6 +88,34 @@ class CatalogProvisioningTests(TestCase):
         with self.assertRaisesRegex(Invalid, "Identidade de pedido repetida"):
             plan({digest(role): role, digest(collision): collision}, policy=self.policy)
 
+    def test_scoped_catalog_can_omit_projects_outside_the_batch(self):
+        policy = deepcopy(self.policy)
+        policy["projects"]["secondproject"] = {
+            "repository": "example/second-project",
+            "branch": "air-dev",
+            "catalog_scope": {
+                "project": "secondproject",
+                "databases": ["separate_database"],
+                "roles": ["separate_owner"],
+            },
+        }
+        validate(policy, "policy")
+        self.assertEqual(
+            authorize_provisioning(self.catalog, policy, self.approvals, "2001"), "postgres"
+        )
+
+        role = next(item for item in self.items.values() if item["kind"] == "role")
+        extra = role | {
+            "project": "secondproject",
+            "spec": {"name": "separate_owner", "login": False},
+        }
+        request(extra, policy=policy)
+        approvals = self.approvals | {
+            digest(extra): {"request": extra, "source": {"repository": "example/second-project"}},
+        }
+        with self.assertRaisesRegex(ValueError, "nomes físicos"):
+            authorize_provisioning(self.catalog, policy, approvals, "2001")
+
     def test_new_database_missing_connection_limit_identifies_required_configuration(self):
         value = deepcopy(self.catalog.value)
         next(database for database in value["databases"] if database["instance"] == "home-dev").pop(
