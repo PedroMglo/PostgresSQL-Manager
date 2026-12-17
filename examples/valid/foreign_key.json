@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "kind": "foreign_key",
+  "operation": "create",
+  "project": "demo",
+  "id": "publication_receipt_fk",
+  "depends_on": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  ],
+  "spec": {
+    "database": "demo__data",
+    "schema": "structured",
+    "table": "publication",
+    "name": "publication_receipt_fk",
+    "columns": [
+      "receipt_id"
+    ],
+    "referenced_schema": "audit",
+    "referenced_table": "product_publication",
+    "referenced_columns": [
+      "id"
+    ]
+  }
+}

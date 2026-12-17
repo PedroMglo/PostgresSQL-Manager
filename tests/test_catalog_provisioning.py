@@ -81,6 +81,33 @@ class CatalogProvisioningTests(TestCase):
             with self.subTest(approval=approval), self.assertRaisesRegex(ValueError, "diverge"):
                 authorize_provisioning(self.catalog, self.policy, approval, "2001")
 
+    def test_shared_executor_is_only_for_administrative_schemas_in_one_instance(self):
+        value = deepcopy(self.catalog.value)
+        value["projects"].append(
+            {"id": "cluster-dev", "environment": "dev", "repository": "example/manager"}
+        )
+        executor = next(role for role in value["roles"] if role["id"] == "dev-executor")
+        executor["project"] = "cluster-dev"
+        catalog = Catalog(value)
+        self.assertEqual(provisioning_requests(catalog, "model-dev", "home-dev"), self.items)
+        self.assertEqual(
+            authorize_provisioning(catalog, self.policy, self.approvals, "2001"), "postgres"
+        )
+
+        wrong_instance = deepcopy(value)
+        next(schema for schema in wrong_instance["schemas"] if schema["id"] == "dev-extensions")[
+            "owner"
+        ] = "prd-executor"
+        with self.assertRaisesRegex(ValueError, "instâncias ou projetos"):
+            Catalog(wrong_instance)
+
+        consumer = deepcopy(value)
+        next(schema for schema in consumer["schemas"] if schema["id"] == "dev-models")["owner"] = (
+            "dev-executor"
+        )
+        with self.assertRaisesRegex(ValueError, "instâncias ou projetos"):
+            Catalog(consumer)
+
     def test_request_paths_are_unique_across_resource_kinds(self):
         database = next(item for item in self.items.values() if item["kind"] == "database")
         role = next(item for item in self.items.values() if item["kind"] == "role")

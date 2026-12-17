@@ -10,6 +10,7 @@ KINDS = {
     "membership": "memberships",
     "grant": "grants",
     "default_privileges": "default_privileges",
+    "foreign_key": "foreign_keys",
 }
 RESERVED = {
     "public",
@@ -65,16 +66,52 @@ class Catalog:
                     ("database", "databases"),
                     ("schema", "schemas"),
                 ):
-                    if field in entry:
-                        self.related(referenced, entry[field], entry)
+                    if field not in entry:
+                        continue
+                    if (
+                        collection == "schemas"
+                        and field == "owner"
+                        and entry.get("purpose") in {"managed", "extension"}
+                    ):
+                        owner = self.get("roles", entry["owner"])
+                        if (
+                            owner["instance"] == instance["id"]
+                            and owner["classification"] == "external"
+                        ):
+                            continue
+                    self.related(referenced, entry[field], entry)
                 if (
                     "schema" in entry
                     and self.get("schemas", entry["schema"])["database"] != entry["database"]
                 ):
                     raise ValueError("Schema fora da base declarada")
+                if collection == "foreign_keys":
+                    source = self.get("schemas", entry["schema"])
+                    target = self.related("schemas", entry["referenced_schema"], entry)
+                    if (
+                        target["database"] != entry["database"]
+                        or any(schema.get("purpose") != "consumer" for schema in (source, target))
+                        or len(entry["columns"]) != len(entry["referenced_columns"])
+                    ):
+                        raise ValueError(
+                            "FK requer colunas correspondentes e schemas consumer na mesma base"
+                        )
                 if collection == "grants":
-                    is_schema = "schema" in entry
-                    if is_schema != (entry["privilege"] in {"USAGE", "CREATE"}):
+                    if any(field in entry for field in ("table", "view", "function")):
+                        schema = self.get("schemas", entry["schema"])
+                        if schema.get("purpose") != "consumer":
+                            raise ValueError("Grant sobre objeto requer schema consumer")
+                        if "function" in entry:
+                            allowed = {"EXECUTE"}
+                        elif "table" in entry and "column" not in entry:
+                            allowed = {"SELECT", "INSERT"}
+                        else:
+                            allowed = {"SELECT"}
+                    elif "schema" in entry:
+                        allowed = {"USAGE", "CREATE"}
+                    else:
+                        allowed = {"CONNECT", "TEMPORARY"}
+                    if entry["privilege"] not in allowed:
                         raise ValueError("Privilégio não permitido no tipo de recurso")
                 if collection == "default_privileges":
                     valid = (
@@ -97,17 +134,33 @@ class Catalog:
             "schemas": ("database", "name"),
             "extensions": ("database", "name"),
             "memberships": ("role", "member"),
-            "grants": ("database", "schema", "role", "privilege"),
+            "grants": (
+                "database",
+                "schema",
+                "table",
+                "column",
+                "view",
+                "function",
+                "argument_types",
+                "role",
+                "privilege",
+            ),
             "default_privileges": ("schema", "creator", "role", "object_type", "privilege"),
             "bindings": ("database", "schema", "role", "manager"),
-            "releases": ("binding", "tag"),
+            "releases": ("binding", "plan_dir", "tag"),
+            "foreign_keys": ("database", "schema", "table", "name"),
         }
         for collection, fields in keys.items():
             names = set()
             for item in self.items[collection].values():
                 if collection == "projects" and "request_project" not in item:
                     continue
-                identity = tuple(item.get(field) for field in fields)
+                identity = tuple(
+                    tuple(item[field])
+                    if field == "argument_types" and field in item
+                    else item.get(field)
+                    for field in fields
+                )
                 if identity in names:
                     raise ValueError(f"Identidade física repetida em {collection}")
                 names.add(identity)
@@ -120,30 +173,52 @@ class Catalog:
                     if name in RESERVED or name.startswith("pg_"):
                         raise ValueError("Nome reservado para recurso gerido")
 
+    def binding_schema_names(self, binding):
+        schemas = [binding["schema"], *binding.get("additional_schemas", [])]
+        return sorted(self.get("schemas", schema)["name"] for schema in schemas)
+
     def check_bindings(self):
-        sqitch = [b for b in self.items["bindings"].values() if b["manager"] == "sqitch"]
-        for field in ("schema", "role"):
-            if len({item[field] for item in sqitch}) != len(sqitch):
-                raise ValueError("Cada binding Sqitch requer uma role e um schema exclusivos")
-        registries = set()
-        targets = {binding["schema"] for binding in self.items["bindings"].values()}
+        sqitch = [
+            binding for binding in self.items["bindings"].values() if binding["manager"] == "sqitch"
+        ]
+        targets = [
+            schema
+            for binding in sqitch
+            for schema in [binding["schema"], *binding.get("additional_schemas", [])]
+        ]
+        if len(set(targets)) != len(targets) or len({binding["role"] for binding in sqitch}) != len(
+            sqitch
+        ):
+            raise ValueError("Cada binding Sqitch requer uma role e schemas exclusivos")
+        occupied = set(targets) | {binding["schema"] for binding in self.items["bindings"].values()}
         for binding in self.items["bindings"].values():
+            additional = binding.get("additional_schemas", [])
+            if "managed_plan" in binding and (
+                binding["manager"] != "sqitch"
+                or "registry" not in binding
+                or additional
+                or self.get("schemas", binding["schema"])["name"] != "audit"
+            ):
+                raise ValueError("Plano domain-audit exige um binding exclusivo para audit")
+            if additional and (binding["manager"] != "sqitch" or "registry" not in binding):
+                raise ValueError("Schemas adicionais requerem binding Sqitch com registry")
             if "registry" not in binding:
                 if self.new_only and binding["manager"] == "sqitch":
                     raise ValueError("Binding Sqitch requer registry declarado")
                 continue
-            registry = self.related("schemas", binding["registry"], binding)
-            schema = self.get("schemas", binding["schema"])
-            if (
-                binding["manager"] != "sqitch"
-                or registry["database"] != binding["database"]
-                or registry["object_manager"] != "sqitch"
-                or registry["owner"] != binding["role"]
-                or schema["owner"] != binding["role"]
-                or registry["id"] in registries | targets
-            ):
+            if binding["manager"] != "sqitch" or binding["registry"] in occupied:
                 raise ValueError("Registry Sqitch fora do âmbito ou partilhado")
-            registries.add(registry["id"])
+            for schema_id in [binding["schema"], binding["registry"], *additional]:
+                schema = self.related("schemas", schema_id, binding)
+                if (
+                    schema["database"] != binding["database"]
+                    or schema["object_manager"] != "sqitch"
+                    or schema["owner"] != binding["role"]
+                    or schema["name"] in RESERVED
+                    or schema["name"].startswith("pg_")
+                ):
+                    raise ValueError("Schema Sqitch fora da base ou da role do binding")
+            occupied.add(binding["registry"])
 
     def check_releases(self):
         for release in self.items["releases"].values():
@@ -169,6 +244,8 @@ class Catalog:
                 )
                 or self.get("schemas", dev_binding["schema"])["name"]
                 != self.get("schemas", binding["schema"])["name"]
+                or self.binding_schema_names(dev_binding) != self.binding_schema_names(binding)
+                or dev_binding.get("managed_plan") != binding.get("managed_plan")
                 or any(dev[field] != release[field] for field in ("revision", "plan_dir", "tag"))
             ):
                 raise ValueError("Promoção PRD sem a mesma release declarada em DEV")

@@ -2,11 +2,11 @@
 
 from psycopg.rows import tuple_row
 from scripts.pgmanager.contracts import digest
-from scripts.pgmanager.postgres import defaults
+from scripts.pgmanager.postgres import Blocked, access_state, defaults, foreign_key_state
 
 from ..adapters.postgres import confirm_instance, connection, secure_transport
 from . import KINDS
-from .provisioning import compile_project
+from .provisioning import build_spec, compile_project
 
 
 def collect(catalog, instance_id, service, *, require_secure=False):
@@ -70,7 +70,7 @@ def collect(catalog, instance_id, service, *, require_secure=False):
                 for item in catalog.items[KINDS[kind]].values()
                 if item["database"] == entry["id"]
             ]
-            for kind in ("schema", "extension", "grant", "default_privileges")
+            for kind in ("schema", "extension", "grant", "default_privileges", "foreign_key")
         }
         for kind, entries in group.items():
             observed[kind].update({item["id"]: None for item in entries})
@@ -83,7 +83,7 @@ def collect(catalog, instance_id, service, *, require_secure=False):
                 if require_secure and not secure_transport(db):
                     raise ValueError("A observação exige socket explícito ou TLS verify-full")
                 confirm_instance(db, instance, name)
-                collect_database(catalog, db, group, observed)
+                collect_database(catalog, db, group, observed, roles)
                 if name in targets:
                     effects.update(read_effects(db, targets[name]))
     if catalog.new_only:
@@ -125,7 +125,7 @@ def read_effects(db, targets):
     }
 
 
-def collect_database(catalog, db, group, observed):
+def collect_database(catalog, db, group, observed, roles):
     for kind, query in (
         (
             "schema",
@@ -147,6 +147,15 @@ def collect_database(catalog, db, group, observed):
         current = {row["name"]: row for row in db.execute(query)}
         for entry in group[kind]:
             observed[kind][entry["id"]] = current.get(entry["name"])
+    for entry in group["foreign_key"]:
+        spec, _ = build_spec(catalog, "foreign_key", entry)
+        with db.cursor(row_factory=tuple_row) as cursor:
+            try:
+                oid, matches = foreign_key_state(cursor, spec)
+            except Blocked:
+                continue
+        if oid is not None:
+            observed["foreign_key"][entry["id"]] = {"oid": oid, "matches": matches}
     for entry in group["default_privileges"]:
         spec = {
             "schema": catalog.get("schemas", entry["schema"])["name"],
@@ -160,6 +169,22 @@ def collect_database(catalog, db, group, observed):
         observed["default_privileges"][entry["id"]] = grants or None
     for entry in group["grant"]:
         role = catalog.get("roles", entry["role"])["name"]
+        if role not in roles:
+            continue
+        if any(field in entry for field in ("table", "view", "function")):
+            spec, _ = build_spec(catalog, "grant", entry)
+            with db.cursor(row_factory=tuple_row) as cursor:
+                try:
+                    oid, grants, effective = access_state(cursor, spec)
+                except Blocked:
+                    continue
+            if effective or grants:
+                observed["grant"][entry["id"]] = {
+                    "oid": oid,
+                    "effective": effective,
+                    "direct": [not grantable and by_owner for grantable, by_owner in grants],
+                }
+            continue
         schema = catalog.get("schemas", entry["schema"])["name"] if "schema" in entry else None
         row = db.execute(
             """
@@ -238,6 +263,8 @@ def expected_matches(catalog, kind, entry, actual):
         )
     if kind == "default_privileges":
         return actual == [(False, True)]
+    if kind == "foreign_key":
+        return actual["matches"]
     return actual["effective"] and actual["direct"] == [True]
 
 

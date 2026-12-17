@@ -43,6 +43,36 @@ class CatalogTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     Catalog(value)
 
+    def test_sqitch_additional_schemas_are_exclusive_and_owned(self):
+        value = copy.deepcopy(self.example)
+        binding = value["bindings"][0]
+        binding.update(registry="dev-registry", additional_schemas=["dev-publication"])
+        primary = value["schemas"][0]
+        value["schemas"] += [
+            primary | {"id": "dev-registry", "name": "fixture_registry"},
+            primary | {"id": "dev-publication", "name": "fixture_publication"},
+        ]
+        self.assertEqual(
+            Catalog(value).binding_schema_names(binding), ["fixture", "fixture_publication"]
+        )
+        for fields in (
+            {"additional_schemas": [binding["schema"]]},
+            {"additional_schemas": [binding["registry"]]},
+            {"additional_schemas": ["dev-raw"]},
+            {"registry": "dev-publication"},
+        ):
+            with self.subTest(fields=fields):
+                with self.assertRaises(ValueError):
+                    Catalog(value | {"bindings": [binding | fields]})
+        without_registry = {
+            field: content for field, content in binding.items() if field != "registry"
+        }
+        with self.assertRaises(ValueError):
+            Catalog(value | {"bindings": [without_registry]})
+        wrong_owner = value["schemas"][:-1] + [value["schemas"][-1] | {"owner": "dev-owner"}]
+        with self.assertRaises(ValueError):
+            Catalog(value | {"schemas": wrong_owner})
+
     def test_observation_is_separate_from_applied_state(self):
         observed = {kind: {} for kind in KINDS}
         observed["database"] = {

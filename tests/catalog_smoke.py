@@ -7,6 +7,7 @@ import uuid
 from pathlib import Path
 
 import psycopg
+from psycopg.errors import ForeignKeyViolation
 
 root = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(root / "src"), str(root)]
@@ -71,6 +72,409 @@ def start(instance):
     return port
 
 
+def check_local_foreign_key(desired, instance, policy, approvals, postgres):
+    service = instance["id"]
+    env = instance["environment"]
+    entry = {
+        "id": f"{env}-receipt-fk",
+        "instance": service,
+        "project": f"model-{env}",
+        "classification": "manager",
+        "database": f"{env}-platform",
+        "schema": f"{env}-structured",
+        "table": "fixture_emission",
+        "name": "fixture_emission_receipt_fk",
+        "columns": ["receipt_id"],
+        "referenced_schema": f"{env}-models",
+        "referenced_table": "fixture_receipt",
+        "referenced_columns": ["id"],
+    }
+    catalog = Catalog(desired | {"foreign_keys": [entry]})
+    for wrong_target in (f"{env}-confidential", "prd-models" if env == "dev" else "dev-models"):
+        try:
+            Catalog(desired | {"foreign_keys": [entry | {"referenced_schema": wrong_target}]})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Cross-database or cross-environment FK was admitted")
+    items = provisioning_requests(catalog, entry["project"], service)
+    request_sha = next(sha for sha in items if sha not in approvals)
+    request = items[request_sha]
+    decisions = approvals | {
+        request_sha: {"request": request, "source": {"repository": "example/home-model"}}
+    }
+    assert (
+        authorize_provisioning(catalog, policy, decisions, instance["system_identifier"])
+        == "postgres"
+    )
+    blocked = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+    assert blocked[request_sha]["status"] == "BLOCKED", blocked[request_sha]
+
+    with psycopg.connect(service=service, dbname="fixture_home_platform", autocommit=True) as db:
+        db.execute("CREATE TABLE models.fixture_receipt (id uuid PRIMARY KEY)")
+        db.execute("ALTER TABLE models.fixture_receipt OWNER TO fixture_home_dbt")
+        db.execute("CREATE TABLE structured.fixture_emission ()")
+        db.execute("ALTER TABLE structured.fixture_emission OWNER TO fixture_home_sql")
+        waiting_columns = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert waiting_columns[request_sha]["status"] == "BLOCKED", waiting_columns[request_sha]
+        db.execute("ALTER TABLE structured.fixture_emission ADD COLUMN receipt_id uuid NOT NULL")
+        db.execute(
+            "INSERT INTO models.fixture_receipt VALUES ('00000000-0000-0000-0000-000000000001')"
+        )
+        assert db.execute("""
+            SELECT NOT has_table_privilege('fixture_home_sql', 'models.fixture_receipt', 'REFERENCES')
+            AND NOT has_any_column_privilege('fixture_home_sql', 'models.fixture_receipt', 'REFERENCES')
+        """).fetchone() == (True,)
+        db.execute(
+            "INSERT INTO structured.fixture_emission VALUES ('00000000-0000-0000-0000-000000000002')"
+        )
+        failed = reconcile(postgres, decisions, {}, lambda: None, policy=policy)[request_sha]
+        assert failed["status"] == "FAILED" and failed["sqlstate"] == "23503", failed
+        assert db.execute(
+            "SELECT count(*) FROM pg_constraint WHERE conname='fixture_emission_receipt_fk'"
+        ).fetchone() == (0,)
+        db.execute("DELETE FROM structured.fixture_emission")
+        first = reconcile(postgres, decisions, {}, lambda: None, policy=policy)[request_sha]
+        replay = reconcile(postgres, decisions, {}, lambda: None, policy=policy)[request_sha]
+        assert (
+            first["status"] == replay["status"] == "VERIFIED"
+            and first["changed"]
+            and not replay["changed"]
+        )
+        assert replay["oid"] == first["oid"]
+        db.execute("SET ROLE fixture_home_sql")
+        db.execute(
+            "INSERT INTO structured.fixture_emission VALUES ('00000000-0000-0000-0000-000000000001')"
+        )
+        try:
+            db.execute(
+                "INSERT INTO structured.fixture_emission VALUES ('00000000-0000-0000-0000-000000000002')"
+            )
+        except ForeignKeyViolation:
+            pass
+        else:
+            raise AssertionError("Writer admitted a reference to a missing receipt")
+        db.execute("RESET ROLE")
+        observed = plan(catalog, service, collect(catalog, service, service), {})["resources"]
+        assert (
+            next(row for row in observed if row["resource"]["id"] == entry["id"])["status"]
+            == "in_sync"
+        )
+        db.execute(
+            "ALTER TABLE structured.fixture_emission DROP CONSTRAINT fixture_emission_receipt_fk"
+        )
+        db.execute("""
+            ALTER TABLE structured.fixture_emission ADD CONSTRAINT fixture_emission_receipt_fk
+            FOREIGN KEY (receipt_id) REFERENCES models.fixture_receipt (id) ON DELETE CASCADE
+        """)
+        drift = reconcile(postgres, decisions, {}, lambda: None, policy=policy)[request_sha]
+        assert drift["status"] == "DRIFT", drift
+        observed = plan(catalog, service, collect(catalog, service, service), {})["resources"]
+        assert (
+            next(row for row in observed if row["resource"]["id"] == entry["id"])["status"]
+            == "drift"
+        )
+    print(
+        f"MESH-FK-01 {env} PASS local FK without writer grant, unavailable-table gate, orphan rollback, replay and drift"
+    )
+
+
+def check_catalog_reader(desired, instance, policy, approvals, postgres):
+    service, env = instance["id"], instance["environment"]
+    project = f"model-{env}"
+    entry = {
+        "id": f"{env}-receipt-reader",
+        "instance": service,
+        "project": project,
+        "classification": "manager",
+        "database": f"{env}-platform",
+        "schema": f"{env}-models",
+        "table": "fixture_audit_receipt",
+        "role": f"{env}-sql",
+        "privilege": "SELECT",
+    }
+    for change in ({"privilege": "CREATE"}, {"schema": f"{env}-confidential"}):
+        try:
+            Catalog(desired | {"grants": desired["grants"] + [entry | change]})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid relation grant admitted")
+    catalog = Catalog(desired | {"grants": desired["grants"] + [entry]})
+    items = provisioning_requests(catalog, project, service)
+    sha = next(sha for sha in items if sha not in approvals)
+    spec = items[sha]["spec"]
+    assert spec == {
+        "target": "table",
+        "database": "fixture_home_platform",
+        "schema": "models",
+        "name": "fixture_audit_receipt",
+        "grantee": "fixture_home_sql",
+        "privilege": "SELECT",
+    }
+    decisions = approvals | {
+        sha: {"request": items[sha], "source": {"repository": "example/home-model"}}
+    }
+    assert (
+        authorize_provisioning(catalog, policy, decisions, instance["system_identifier"])
+        == "postgres"
+    )
+    assert (
+        reconcile(postgres, decisions, {}, lambda: None, policy=policy)[sha]["status"] == "BLOCKED"
+    )
+
+    def status():
+        rows = plan(catalog, service, collect(catalog, service, service), {})["resources"]
+        return next(row for row in rows if row["resource"]["id"] == entry["id"])["status"]
+
+    assert status() == "missing"
+    with psycopg.connect(service=service, dbname=spec["database"], autocommit=True) as db:
+        db.execute("CREATE TABLE models.fixture_audit_receipt (id uuid PRIMARY KEY)")
+        db.execute("ALTER TABLE models.fixture_audit_receipt OWNER TO fixture_home_dbt")
+        db.execute("CREATE TABLE models.fixture_audit_private (id uuid PRIMARY KEY)")
+        first = reconcile(postgres, decisions, {}, lambda: None, policy=policy)[sha]
+        replay = reconcile(postgres, decisions, {}, lambda: None, policy=policy)[sha]
+        assert first["status"] == replay["status"] == "VERIFIED"
+        assert first["changed"] and not replay["changed"]
+        assert status() == "in_sync"
+        assert db.execute("""
+            SELECT has_table_privilege('fixture_home_sql', 'models.fixture_audit_receipt', 'SELECT')
+               AND NOT has_table_privilege('fixture_home_sql', 'models.fixture_audit_receipt', 'SELECT WITH GRANT OPTION')
+               AND NOT has_table_privilege('fixture_home_sql', 'models.fixture_audit_receipt', 'REFERENCES')
+               AND NOT has_table_privilege('fixture_home_sql', 'models.fixture_audit_private', 'SELECT')
+        """).fetchone() == (True,)
+        db.execute("REVOKE SELECT ON models.fixture_audit_receipt FROM fixture_home_sql")
+        assert status() == "drift"
+        assert (
+            reconcile(postgres, decisions, {}, lambda: None, policy=policy)[sha]["status"]
+            == "DRIFT"
+        )
+    print(f"MESH-ACL-01 {env} PASS exact catalogue SELECT, missing-resource gate, replay and drift")
+
+
+def check_catalog_publication(desired, instance, policy, approvals, postgres):
+    service, env = instance["id"], instance["environment"]
+    project = f"model-{env}"
+    scope = {
+        "instance": service,
+        "project": project,
+        "classification": "manager",
+        "database": f"{env}-platform",
+        "schema": f"{env}-models",
+    }
+    reader = scope | {
+        "id": f"{env}-projection-reader",
+        "view": "fixture_publication_v1",
+        "role": f"{env}-reader",
+        "privilege": "SELECT",
+    }
+    writer = scope | {
+        "id": f"{env}-receipt-insert",
+        "table": "fixture_append_receipt",
+        "role": f"{env}-sql",
+        "privilege": "INSERT",
+    }
+    usage = scope | {"id": f"{env}-receipt-usage", "role": f"{env}-sql", "privilege": "USAGE"}
+    for invalid in (reader | {"privilege": "INSERT"}, reader | {"table": "fixture_private"}):
+        try:
+            Catalog(desired | {"grants": desired["grants"] + [invalid]})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid publication ACL admitted")
+    catalog = Catalog(desired | {"grants": desired["grants"] + [reader, writer, usage]})
+    items = provisioning_requests(catalog, project, service)
+    additions = items.keys() - approvals.keys()
+    decisions = approvals | {
+        sha: {"request": items[sha], "source": {"repository": "example/home-model"}}
+        for sha in additions
+    }
+    assert (
+        authorize_provisioning(catalog, policy, decisions, instance["system_identifier"])
+        == "postgres"
+    )
+    view = next(sha for sha in additions if items[sha]["spec"]["target"] == "view")
+    append = next(sha for sha in additions if items[sha]["spec"]["target"] == "table")
+    with psycopg.connect(service=service, dbname="fixture_home_platform", autocommit=True) as db:
+        db.execute("CREATE TABLE models.fixture_publication_v1 (id integer PRIMARY KEY)")
+        db.execute(
+            "CREATE TABLE models.fixture_append_receipt (id integer PRIMARY KEY, hidden text)"
+        )
+        db.execute("ALTER TABLE models.fixture_append_receipt OWNER TO fixture_home_dbt")
+        wrong_kind = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert wrong_kind[view]["status"] == "BLOCKED", wrong_kind[view]
+        assert wrong_kind[append]["status"] == "VERIFIED", wrong_kind[append]
+        db.execute("DROP TABLE models.fixture_publication_v1")
+        db.execute(
+            "CREATE VIEW models.fixture_publication_v1 AS SELECT id FROM models.fixture_append_receipt"
+        )
+        db.execute("ALTER VIEW models.fixture_publication_v1 OWNER TO fixture_home_dbt")
+        first = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert first[view]["status"] == "VERIFIED" and first[view]["changed"]
+        replay = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert all(
+            replay[sha]["status"] == "VERIFIED" and not replay[sha]["changed"] for sha in additions
+        )
+
+        db.execute("SET ROLE fixture_home_sql")
+        db.execute("INSERT INTO models.fixture_append_receipt VALUES (1, 'synthetic')")
+        try:
+            db.execute("UPDATE models.fixture_append_receipt SET hidden = 'forbidden'")
+        except psycopg.errors.InsufficientPrivilege:
+            pass
+        else:
+            raise AssertionError("Receipt writer could update existing rows")
+        db.execute("RESET ROLE")
+        db.execute("SET ROLE fixture_home_reader")
+        assert db.execute("SELECT id FROM models.fixture_publication_v1").fetchall() == [(1,)]
+        try:
+            db.execute("SELECT hidden FROM models.fixture_append_receipt")
+        except psycopg.errors.InsufficientPrivilege:
+            pass
+        else:
+            raise AssertionError("Publication reader reached the private source table")
+        db.execute("RESET ROLE")
+
+        revoked = reconcile(postgres, decisions, {view: {}}, lambda: None, policy=policy)
+        assert revoked[view]["status"] == "REVOKED", revoked[view]
+        assert db.execute("""
+            SELECT NOT has_table_privilege('fixture_home_reader', 'models.fixture_publication_v1', 'SELECT')
+               AND has_table_privilege('fixture_home_sql', 'models.fixture_append_receipt', 'INSERT')
+        """).fetchone() == (True,)
+    print(
+        f"MESH-ACL-02 {env} PASS append-only runtime receipt, read-only view, wrong relation type and revocation"
+    )
+
+
+def check_catalog_exact_grants(desired, instance, policy, approvals, postgres):
+    service, env = instance["id"], instance["environment"]
+    project = f"model-{env}"
+    scope = {
+        "instance": service,
+        "project": project,
+        "classification": "manager",
+        "database": f"{env}-platform",
+        "schema": f"{env}-models",
+        "role": f"{env}-raw",
+    }
+    column = scope | {
+        "id": f"{env}-exact-receipt-id",
+        "table": "fixture_exact_receipt",
+        "column": "id",
+        "privilege": "SELECT",
+    }
+    insert = scope | {
+        "id": f"{env}-exact-receipt-insert",
+        "table": "fixture_exact_receipt",
+        "privilege": "INSERT",
+    }
+    function = scope | {
+        "id": f"{env}-exact-function",
+        "function": "fixture_receipt_status",
+        "argument_types": ["text", "int8"],
+        "privilege": "EXECUTE",
+    }
+    usage = scope | {"id": f"{env}-exact-schema-usage", "privilege": "USAGE"}
+    for invalid in (
+        function | {"argument_types": ["public.text"]},
+        function | {"privilege": "SELECT"},
+        column | {"privilege": "INSERT"},
+    ):
+        try:
+            Catalog(desired | {"grants": desired["grants"] + [invalid]})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid column privilege or function signature admitted")
+    catalog = Catalog(desired | {"grants": desired["grants"] + [usage, insert, column, function]})
+    items = provisioning_requests(catalog, project, service)
+    additions = items.keys() - approvals.keys()
+    decisions = approvals | {
+        sha: {"request": items[sha], "source": {"repository": "example/home-model"}}
+        for sha in additions
+    }
+    assert (
+        authorize_provisioning(catalog, policy, decisions, instance["system_identifier"])
+        == "postgres"
+    )
+    by_target = {items[sha]["spec"]["target"]: sha for sha in additions}
+    with psycopg.connect(service=service, dbname="fixture_home_platform", autocommit=True) as db:
+        db.execute("CREATE TABLE models.fixture_exact_receipt (hidden text)")
+        db.execute("ALTER TABLE models.fixture_exact_receipt OWNER TO fixture_home_dbt")
+        db.execute(
+            "CREATE FUNCTION models.fixture_receipt_status(text, bigint) RETURNS int LANGUAGE sql AS 'SELECT 203'"
+        )
+        db.execute(
+            "CREATE FUNCTION models.fixture_receipt_status(bigint, text) RETURNS int LANGUAGE sql AS 'SELECT 204'"
+        )
+        db.execute(
+            "ALTER FUNCTION models.fixture_receipt_status(text, bigint) OWNER TO fixture_home_dbt"
+        )
+        db.execute(
+            "ALTER FUNCTION models.fixture_receipt_status(bigint, text) OWNER TO fixture_home_dbt"
+        )
+        db.execute(
+            "REVOKE EXECUTE ON FUNCTION models.fixture_receipt_status(bigint, text) FROM PUBLIC"
+        )
+        blocked = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert blocked[by_target["function"]]["status"] == "BLOCKED"
+        assert blocked[by_target["column"]]["status"] == "BLOCKED"
+        db.execute("ALTER TABLE models.fixture_exact_receipt ADD COLUMN id bigint PRIMARY KEY")
+        db.execute(
+            "REVOKE EXECUTE ON FUNCTION models.fixture_receipt_status(text, bigint) FROM PUBLIC"
+        )
+        db.execute("GRANT SELECT ON models.fixture_exact_receipt TO fixture_home_raw")
+        broad = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert broad[by_target["column"]]["status"] == "BLOCKED"
+        assert broad[by_target["function"]]["status"] == "VERIFIED"
+        db.execute("REVOKE SELECT ON models.fixture_exact_receipt FROM fixture_home_raw")
+        first = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert (
+            first[by_target["column"]]["status"] == "VERIFIED"
+            and first[by_target["column"]]["changed"]
+        )
+        replay = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert all(
+            replay[sha]["status"] == "VERIFIED" and not replay[sha]["changed"] for sha in additions
+        ), {target: replay[sha] for target, sha in by_target.items()}
+        db.execute("SET ROLE fixture_home_raw")
+        db.execute(
+            "INSERT INTO models.fixture_exact_receipt (id, hidden) VALUES (1, 'synthetic') ON CONFLICT (id) DO NOTHING"
+        )
+        assert db.execute("SELECT id FROM models.fixture_exact_receipt").fetchall() == [(1,)]
+        assert db.execute(
+            "SELECT models.fixture_receipt_status('synthetic',1::bigint)"
+        ).fetchone() == (203,)
+        for denied in (
+            "SELECT hidden FROM models.fixture_exact_receipt",
+            "SELECT models.fixture_receipt_status(1::bigint,'synthetic')",
+        ):
+            try:
+                db.execute(denied)
+            except psycopg.errors.InsufficientPrivilege:
+                pass
+            else:
+                raise AssertionError("Role reached an unapproved column or overload")
+        db.execute("RESET ROLE")
+        retired = reconcile(
+            postgres,
+            decisions,
+            {by_target["function"]: {}, by_target["column"]: {}},
+            lambda: None,
+            policy=policy,
+        )
+        assert retired[by_target["column"]]["status"] == "REVOKED"
+        assert retired[by_target["function"]]["status"] == "REVOKED"
+        assert db.execute("""
+            SELECT NOT has_column_privilege('fixture_home_raw', 'models.fixture_exact_receipt', 'id', 'SELECT')
+               AND NOT has_function_privilege('fixture_home_raw', 'models.fixture_receipt_status(text,bigint)', 'EXECUTE')
+               AND has_table_privilege('fixture_home_raw', 'models.fixture_exact_receipt', 'INSERT')
+        """).fetchone() == (True,)
+    print(
+        f"MESH-ACL-03 {env} PASS column-only idempotent audit and exact function overload, default-deny and revocation"
+    )
+
+
 def check_new_catalog():
     desired = read(root / "templates/domains.catalog.example.json")
     for instance, original in zip(desired["instances"], value["instances"], strict=True):
@@ -126,6 +530,10 @@ def check_new_catalog():
             assert all(
                 state["status"] == "VERIFIED" and not state["changed"] for state in second.values()
             ), second
+            check_local_foreign_key(desired, instance, policy, approvals, postgres)
+            check_catalog_reader(desired, instance, policy, approvals, postgres)
+            check_catalog_publication(desired, instance, policy, approvals, postgres)
+            check_catalog_exact_grants(desired, instance, policy, approvals, postgres)
         finally:
             postgres.close()
         rows = plan(catalog, service, collect(catalog, service, service), {})["resources"]

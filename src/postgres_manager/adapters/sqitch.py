@@ -11,8 +11,10 @@ MAX_BUNDLE = 32 * 1024 * 1024
 
 
 def git(repo, *args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     process = subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, timeout=30, check=False
+        ["git", "-C", str(repo), *args], env=env, capture_output=True, timeout=30, check=False
     )
     if process.returncode:
         raise RuntimeError("Não foi possível ler a revisão SQL no checkout local")

@@ -12,7 +12,7 @@ O runner lê apenas os blobs Git da revisão autorizada num clone do consumidor.
 O bundle inclui o plano e scripts deploy/revert/verify emparelhados. O Manager
 gera a configuração Sqitch e usa um cliente psql atualizado, com
 `\restrict`, e uma role exclusiva. A ligação usa socket Unix explícito ou TLS
-verify-full. PRE e POST verificam identidade, schema, registry e privilégios
+verify-full. PRE e POST verificam identidade, schemas, registry e privilégios
 efetivos. O fuso de execução, a credencial de ligação e os clones privados
 são geridos no host. As migrações devem usar transações por change. Operações
 PostgreSQL que exigem sair de uma transação precisam de revisão e recuperação
@@ -21,13 +21,20 @@ específicas antes da sua aprovação.
 ## Preparação local
 
 Use um perfil em `PGSERVICEFILE` com o nome do binding Sqitch. A role de
-deployment possui o schema dedicado e o registry Sqitch. Prepare o registry
+deployment possui os schemas dedicados e o registry Sqitch. Prepare o registry
 com a instalação nativa Sqitch antes de disponibilizar as credenciais de
 deployment. O bootstrap pode usar uma role sob custódia do administrador e
 um plano fixo sem operações de negócio. Retire a capacidade CREATE na base
 antes de executar o primeiro plano do consumidor. A verificação exige schema
 e registry próprios, CONNECT, ausência de memberships e de escrita ou
-autoridade de alteração sobre objetos fora dos schemas autorizados. Para
+autoridade de alteração sobre objetos fora dos schemas autorizados. Para uma
+release que escreve em vários schemas da mesma base, declare os IDs adicionais
+em `bindings[].additional_schemas` no catálogo e os nomes físicos em
+`spec.additional_schemas` no pedido. A lista tem de coincidir exatamente. Os
+schemas pertencem à mesma role Sqitch do binding e o registry permanece
+exclusivo. Vários planos Sqitch podem usar o mesmo binding e a mesma tag; a
+identidade da release inclui o diretório do plano. A fronteira da auditoria
+continua a ter binding e role próprios. Para
 verificar a identidade física, conceda à role apenas EXECUTE sobre
 `pg_control_system()` se a instalação o exigir.
 
@@ -37,8 +44,9 @@ clones `<owner>/<repo>`, e `PGMANAGER_RELEASE_STATE` para os recibos.
 `PGMANAGER_RECEIPT_KEY_FILE` aponta para a chave Ed25519 privada. Na promoção
 PRD, a decisão inclui o binding DEV e o hash do recibo DEV. Configure
 `PGMANAGER_DEV_RECEIPT_FILE` e `PGMANAGER_DEV_RECEIPT_PUBLIC_KEY_FILE`. A assinatura
-tem de corresponder à revisão SQL, ao repositório e à tag, comprovados em DEV
-por uma instância distinta. Cada execução grava o recibo como
+tem de corresponder à revisão SQL, ao repositório, à tag, ao plano e ao
+conjunto de schemas comprovados em DEV numa instância distinta. Um recibo
+anterior com apenas o schema principal continua a valer para esse âmbito. Cada execução grava o recibo como
 `<pedido-sha256>.<recibo-sha256>.json`, conservando a evidência utilizada
 por pedidos de promoção anteriores.
 
@@ -67,7 +75,12 @@ O grupo de concorrência é o mesmo do provisionamento nesse repositório.
 O plano [domain-audit](domain-audit/sqitch.plan) é a release do Manager para
 o schema `audit` de uma base de domínio. Use o mesmo fluxo de aprovação e
 promoção SQL. O catálogo privado vincula a role Sqitch a `audit` e ao seu
-registry. Registe a mesma revisão e tag para o ensaio DEV e a futura promoção.
+registry com `managed_plan: "domain-audit"`. O pedido privado do domínio
+seleciona `plan_dir: deployments/domain-audit`, a revisão Git do artefacto
+no PostgreSQL Manager e a tag. O executor lê o SQL dessa revisão no
+histórico do checkout fixado do Manager. O recibo associa a origem do pedido
+ao repositório, revisão e plano do artefacto. A promoção exige o mesmo
+binding de auditoria em DEV e o recibo assinado com esta proveniência.
 Prepare os valores de `audit.environment_binding` e
 `audit.inventory_scope` numa alteração administrativa revista. A primeira
 tabela tem uma única linha obrigatória antes de qualquer escrita em

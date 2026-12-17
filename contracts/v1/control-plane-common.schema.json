@@ -49,7 +49,8 @@
             "extension",
             "membership",
             "grant",
-            "default_privileges"
+            "default_privileges",
+            "foreign_key"
           ]
         },
         "id": {
@@ -71,6 +72,24 @@
         "system_identifier_sha256": {
           "$ref": "#/$defs/digest"
         }
+      }
+    },
+    "argument_types": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "enum": [
+          "bool",
+          "bytea",
+          "date",
+          "int4",
+          "int8",
+          "jsonb",
+          "numeric",
+          "text",
+          "timestamptz",
+          "uuid"
+        ]
       }
     }
   }

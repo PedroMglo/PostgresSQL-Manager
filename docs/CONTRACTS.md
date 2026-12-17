@@ -27,10 +27,11 @@ revisto aos bindings de domínio e das aprovações do fluxo de recursos.
 | schema / create | database, schema, purpose | Database. Purpose managed, consumer ou extension. Owner executor. |
 | role / create | name, login booleano | Identidade com INHERIT, sem privilégios de administração e sem password inicial. |
 | membership / grant | group, member | Dois contratos Role. Grupo NOLOGIN, membro LOGIN, INHERIT TRUE, SET FALSE, ADMIN FALSE. |
-| access / grant | target, database, grantee, privilege e schema/name conforme o alvo | Database, schema e role aplicáveis. CREATE apenas em schema consumer. Access a Table managed exige também Table. Table/Sequence do consumidor usa o objeto nativo existente. |
+| access / grant | target, database, grantee, privilege e schema/name conforme o alvo | Database, schema e role aplicáveis. CREATE apenas em schema consumer. Access a Table managed exige também Table. Table, Column, View, Function e Sequence do consumidor usam o objeto nativo existente. Column e View aceitam SELECT. Function aceita EXECUTE. |
 | default_privileges / grant | database, schema, creator, grantee, object_type, privilege | Database, schema consumer e duas roles. Afeta objetos futuros criados como creator. |
 | table / create | database, schema, name, columns | Database e schema managed. Até 32 colunas distintas com name, type, nullable. |
 | index / create | database, schema, table, name, columns, unique booleano | Database, schema managed e Table. B-tree de até oito colunas distintas declaradas. |
+| foreign_key / create | database, schema, table, name, columns, referenced_schema, referenced_table, referenced_columns | Database e ambos os schemas consumer do mesmo projeto e base. As relações já existem e a chave referenciada é única. |
 | extension / create | database, schema, name, version | Database e schema extension. hstore, pg_trgm ou vector. A versão exata tem de existir no servidor. |
 | migration / add_column | database, schema, table, column | Database, schema managed e Table. Coluna nova nullable, sem default ou SQL livre. |
 
@@ -50,9 +51,42 @@ A revogação de Default Privileges retira o template. Reveja as ACLs já
 materializadas antes de considerar retirada integral. Um CONNECT revogado afeta
 ligações novas. Sessões já abertas mantêm o pedido em Drift até terminarem.
 
+Declare em `grants` o ID do schema consumer e o nome físico da relação.
+`table` aceita SELECT ou INSERT em tabelas regulares e particionadas.
+`view` aceita SELECT numa view comum com nome explícito. O compilador
+gera o pedido v1 `access` correspondente. Declare também USAGE no schema
+quando a role precisar de o resolver. O reconciliador aguarda enquanto a
+relação não corresponder ao tipo aprovado. O catálogo verifica grants
+diretos, deteta delegação e distingue acesso herdado. Uma role de execução
+que acrescenta recibos mantém INSERT restrito à tabela aprovada, e o leitor
+de uma interface recebe SELECT exclusivamente na view aprovada.
+
+Para autorizar leitura de uma única coluna, declare `table`, `column` e
+`privilege: SELECT`. A verificação recusa permissões de leitura sobre toda
+a tabela. Para uma função, declare `function`, os `argument_types` ordenados
+e `privilege: EXECUTE`. Use os nomes de tipos pg_catalog do contrato, por
+exemplo `[text, uuid, int8]` ou `[]` para uma função sem argumentos. A
+verificação exige a assinatura exata e a retirada prévia de EXECUTE de
+PUBLIC pela release. Os grants sobre objetos permanecem restritos ao
+schema consumer e ao âmbito de catálogo da instância e do projeto.
+
+Uma FK que cruza fronteiras de ownership na mesma base pode ser declarada
+em `foreign_keys` no catálogo privado. O reconciliador aplica a restrição
+através do pedido v1 `foreign_key` já aprovado. Use os IDs dos dois schemas
+no catálogo e os nomes físicos no pedido. O catálogo recusa scopes de outra
+base, projeto ou ambiente. Instale primeiro as relações nas releases próprias.
+O pedido fica bloqueado enquanto uma relação ou coluna estiver em falta. A restrição
+nativa valida o histórico e conserva `MATCH SIMPLE`, `NO ACTION` e aplicação
+imediata. A observação verifica colunas ordenadas, validação e identidade. A
+role de deploy do consumidor mantém a sua ACL sem `REFERENCES` fora do binding.
+Valide a FK antes de admitir writers, publicar a interface ou promover.
+
 Schemas consumer permitem a dlt, dbt e outros consumidores gerir objetos com
 as próprias roles e privilégios autorizados. Schemas managed acolhem os objetos
-administrativos declarados. O catálogo v1 é aditivo para recursos duráveis.
+administrativos declarados. Os schemas managed e extension podem referenciar
+a mesma role administrativa externa da instância, registada uma única vez
+no catálogo. As restantes referências de ownership e grants mantêm o âmbito
+do projeto e da instância. O catálogo v1 é aditivo para recursos duráveis.
 Operações destrutivas, upgrades de extensão e migrações complexas exigem
 um procedimento especializado e revisão administrativa separada.
 
