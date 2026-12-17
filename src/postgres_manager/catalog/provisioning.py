@@ -170,13 +170,32 @@ def build_spec(catalog, kind, entry):
                 raise ValueError("Schema administrativo exige o owner executor externo")
         case "extension":
             spec["version"] = entry["version"]
+        case "foreign_key":
+            spec.update(
+                {
+                    field: entry[field]
+                    for field in ("table", "columns", "referenced_table", "referenced_columns")
+                }
+            )
+            spec["referenced_schema"] = resolve("schema", "referenced_schema")
         case "membership":
             spec.update(group=resolve("role", "role"), member=resolve("role", "member"))
         case "grant":
-            spec.update(
-                target="schema" if "schema" in entry else "database",
-                grantee=resolve("role", "role"),
-            )
+            spec["grantee"] = resolve("role", "role")
+            if "column" in entry:
+                spec.update(target="column", name=entry["table"], column=entry["column"])
+            elif "function" in entry:
+                spec.update(
+                    target="function",
+                    name=entry["function"],
+                    argument_types=entry["argument_types"],
+                )
+            elif "table" in entry:
+                spec.update(target="table", name=entry["table"])
+            elif "view" in entry:
+                spec.update(target="view", name=entry["view"])
+            else:
+                spec["target"] = "schema" if "schema" in entry else "database"
         case "default_privileges":
             spec.update(
                 creator=resolve("role", "creator"),

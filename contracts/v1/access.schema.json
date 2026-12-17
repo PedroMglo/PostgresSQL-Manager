@@ -165,6 +165,134 @@
           "properties": {
             "target": {
               "enum": [
+                "view"
+              ]
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "grantee": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "privilege": {
+              "enum": [
+                "SELECT"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "database",
+            "schema",
+            "name",
+            "grantee",
+            "privilege",
+            "column"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
+                "column"
+              ]
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "grantee": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "privilege": {
+              "enum": [
+                "SELECT"
+              ]
+            },
+            "column": {
+              "$ref": "control-plane-common.schema.json#/$defs/identifier"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "database",
+            "schema",
+            "name",
+            "grantee",
+            "privilege",
+            "argument_types"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
+                "function"
+              ]
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "grantee": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+            },
+            "privilege": {
+              "enum": [
+                "EXECUTE"
+              ]
+            },
+            "argument_types": {
+              "$ref": "control-plane-common.schema.json#/$defs/argument_types"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "database",
+            "schema",
+            "name",
+            "grantee",
+            "privilege"
+          ],
+          "properties": {
+            "target": {
+              "enum": [
                 "sequence"
               ]
             },

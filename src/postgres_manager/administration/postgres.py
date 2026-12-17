@@ -91,6 +91,40 @@ def relation(db, s, name):
     )
 
 
+def foreign_key_state(db, spec):
+    child = relation(db, spec, spec["table"])
+    parent = relation(db, {"schema": spec["referenced_schema"]}, spec["referenced_table"])
+    if any(row is None or row[1] not in {"r", "p"} or row[3] != "p" for row in (child, parent)):
+        raise Blocked("FK local exige duas tabelas permanentes na base aprovada")
+    current = one(
+        db,
+        """
+        SELECT c.oid, c.contype = 'f' AND c.confrelid = %s::oid AND c.convalidated
+                   AND NOT c.condeferrable AND c.confmatchtype = 's'
+                   AND c.confupdtype = 'a' AND c.confdeltype = 'a'
+                   AND coalesce((to_jsonb(c)->>'conenforced')::boolean, true)
+                   AND NOT coalesce((to_jsonb(c)->>'conperiod')::boolean, false)
+                   AND c.conparentid = 0 AS valid,
+               ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS k(num, ord)
+                     JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.num ORDER BY k.ord),
+               ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY AS k(num, ord)
+                     JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.num ORDER BY k.ord)
+        FROM pg_constraint c WHERE c.conrelid = %s::oid AND c.conname = %s
+        """,
+        parent[0],
+        child[0],
+        spec["name"],
+    )
+    if current is None:
+        for table, field in ((child, "columns"), (parent, "referenced_columns")):
+            present = {row[0] for row in columns(db, table[0])}
+            if not set(spec[field]) <= present:
+                raise Blocked("FK local aguarda as colunas da release")
+        return None, False
+    oid, valid, local, referenced = current
+    return oid, valid and local == spec["columns"] and referenced == spec["referenced_columns"]
+
+
 def columns(db, oid):
     return db.execute(
         """
@@ -126,7 +160,95 @@ def membership(db, s):
     ).fetchall()
 
 
+def column_access_state(db, s):
+    target = one(
+        db,
+        """
+        SELECT c.oid, a.attnum, has_table_privilege(%s, c.oid, 'SELECT')
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_attribute a ON a.attrelid=c.oid
+        WHERE c.relkind IN ('r', 'p') AND n.nspname=%s AND c.relname=%s
+          AND a.attname=%s AND a.attnum > 0 AND NOT a.attisdropped
+        """,
+        s["grantee"],
+        s["schema"],
+        s["name"],
+        s["column"],
+    )
+    if target is None:
+        raise Blocked("Coluna Access indisponível")
+    oid, ordinal, broader = target
+    if broader:
+        raise Blocked("A role já dispõe de SELECT sobre toda a tabela")
+    rows = db.execute(
+        """
+        SELECT x.is_grantable, x.grantor=c.relowner
+        FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+        CROSS JOIN LATERAL aclexplode(a.attacl) x
+        WHERE c.oid=%s AND a.attnum=%s AND pg_get_userbyid(x.grantee)=%s
+          AND x.privilege_type='SELECT' ORDER BY x.grantor
+        """,
+        (oid, ordinal, s["grantee"]),
+    ).fetchall()
+    return (
+        oid,
+        rows,
+        one(
+            db,
+            "SELECT has_column_privilege(%s,%s::oid,%s::smallint,'SELECT')",
+            s["grantee"],
+            oid,
+            ordinal,
+        )[0],
+    )
+
+
+def function_access_state(db, s):
+    target = one(
+        db,
+        """
+        SELECT p.oid,
+               EXISTS(SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner)))
+                      WHERE grantee=0 AND privilege_type='EXECUTE')
+        FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE p.prokind='f' AND n.nspname=%s AND p.proname=%s
+          AND ARRAY(SELECT unnest(p.proargtypes::oid[])) = ARRAY(
+              SELECT (SELECT t.oid FROM pg_type t
+                      WHERE t.typname=a.name AND t.typnamespace='pg_catalog'::regnamespace)
+              FROM unnest(%s::text[]) WITH ORDINALITY AS a(name, position)
+              ORDER BY a.position
+          )
+        """,
+        s["schema"],
+        s["name"],
+        s["argument_types"],
+    )
+    if target is None:
+        raise Blocked("Assinatura da função Access indisponível")
+    oid, public = target
+    if public:
+        raise Blocked("A release deve revogar EXECUTE de PUBLIC antes do grant")
+    rows = db.execute(
+        """
+        SELECT x.is_grantable, x.grantor=p.proowner
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) x
+        WHERE p.oid=%s AND pg_get_userbyid(x.grantee)=%s
+          AND x.privilege_type='EXECUTE' ORDER BY x.grantor
+        """,
+        (oid, s["grantee"]),
+    ).fetchall()
+    return (
+        oid,
+        rows,
+        one(db, "SELECT has_function_privilege(%s,%s::oid,'EXECUTE')", s["grantee"], oid)[0],
+    )
+
+
 def access_state(db, s):
+    if s["target"] == "column":
+        return column_access_state(db, s)
+    if s["target"] == "function":
+        return function_access_state(db, s)
     grantee = s["grantee"]
     privilege = s["privilege"]
     if s["target"] == "database":
@@ -145,7 +267,8 @@ def access_state(db, s):
         check = "SELECT has_schema_privilege(%s,%s::oid,%s)"
     else:
         target = relation(db, s, s["name"])
-        if target and target[1] not in {"table": ("r", "p"), "sequence": ("S",)}[s["target"]]:
+        relation_types = {"table": {"r", "p"}, "view": {"v"}, "sequence": {"S"}}
+        if target and target[1] not in relation_types[s["target"]]:
             raise Blocked("Tipo do objeto Access incompatível")
         query = """
             SELECT a.is_grantable, a.grantor=c.relowner
@@ -509,6 +632,8 @@ def observe(db, item, items, retired, pre=False):
             s["name"],
         )
         return (row[0], row[1:] == (s["version"], s["schema"], True)) if row else (None, False)
+    if kind == "foreign_key":
+        return foreign_key_state(db, s)
     if kind == "migration":
         row = relation(db, s, s["table"])
         if row is None or row[1:] != ("r", True, "p", False, False, False):
@@ -624,21 +749,26 @@ def mutate(db, item, retire):
                     "UPDATE",
                     "DELETE",
                     "REFERENCES",
+                    "EXECUTE",
                 ),
             )
             tail = sql.SQL("FROM {} RESTRICT" if retire else "TO {}").format(ident(s["grantee"]))
             action = sql.SQL("REVOKE" if retire else "GRANT")
             if kind == "access":
-                target = fixed(s["target"], ("database", "schema", "table", "sequence"))
-                obj = {
-                    "database": lambda: ident(s["database"]),
-                    "schema": lambda: ident(s["schema"]),
-                    "table": lambda: ident(s["schema"], s["name"]),
-                    "sequence": lambda: ident(s["schema"], s["name"]),
-                }
-                command(
-                    db, "{} {} ON {} {} {}", action, privilege, target, obj[s["target"]](), tail
-                )
+                syntax = "table" if s["target"] in {"view", "column"} else s["target"]
+                target = fixed(syntax, ("database", "schema", "table", "sequence", "function"))
+                if syntax in {"database", "schema"}:
+                    obj = ident(s[syntax])
+                else:
+                    obj = ident(s["schema"], s["name"])
+                if syntax == "function":
+                    arguments = sql.SQL(", ").join(
+                        ident("pg_catalog", arg) for arg in s["argument_types"]
+                    )
+                    obj = sql.SQL("{}({})").format(obj, arguments)
+                if s["target"] == "column":
+                    privilege = sql.SQL("{} ({})").format(privilege, ident(s["column"]))
+                command(db, "{} {} ON {} {} {}", action, privilege, target, obj, tail)
             else:
                 command(
                     db,
@@ -650,6 +780,16 @@ def mutate(db, item, retire):
                     fixed(s["object_type"], ("tables", "sequences")),
                     tail,
                 )
+        case "foreign_key":
+            command(
+                db,
+                "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
+                ident(s["schema"], s["table"]),
+                ident(s["name"]),
+                sql.SQL(", ").join(map(ident, s["columns"])),
+                ident(s["referenced_schema"], s["referenced_table"]),
+                sql.SQL(", ").join(map(ident, s["referenced_columns"])),
+            )
         case "table":
             command(
                 db,

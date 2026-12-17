@@ -19,6 +19,7 @@ KINDS = (
     "membership",
     "access",
     "default_privileges",
+    "foreign_key",
     "table",
     "index",
     "extension",
@@ -142,16 +143,18 @@ def request(value, *, policy=None):
             raise Invalid("Nome físico fora do âmbito de catálogo do projeto")
     elif any(not re.fullmatch(project + r"__[a-z][a-z0-9_]*", name) for name in databases + roles):
         raise Invalid("Database e roles exigem o prefixo do projeto")
-    if "schema" in spec and (
-        spec["schema"].startswith("pg_")
-        or spec["schema"]
-        in {
-            "public",
-            "information_schema",
-            "manager_internal",
-        }
+    schemas = [spec["schema"], *spec.get("additional_schemas", [])] if "schema" in spec else []
+    if kind == "foreign_key":
+        if len(spec["columns"]) != len(spec["referenced_columns"]):
+            raise Invalid("FK local exige listas de colunas do mesmo tamanho")
+        schemas = list({*schemas, spec["referenced_schema"]})
+    if any(
+        name.startswith("pg_") or name in {"public", "information_schema", "manager_internal"}
+        for name in schemas
     ):
         raise Invalid("Schema reservado")
+    if len(set(schemas)) != len(schemas):
+        raise Invalid("Schema repetido no âmbito da release")
     if kind == "table" and len({c["name"] for c in spec["columns"]}) != len(spec["columns"]):
         raise Invalid("Colunas duplicadas")
     if kind == "membership" and spec["member"] == spec["group"]:
@@ -190,6 +193,10 @@ def resource_key(item):
                 s["grantee"],
                 s["privilege"],
             )
+            if s["target"] == "column":
+                fields += (s["column"],)
+            if s["target"] == "function":
+                fields += (tuple(s["argument_types"]),)
         case "default_privileges":
             fields = (
                 s["database"],
@@ -201,6 +208,8 @@ def resource_key(item):
             )
         case "table" | "index":
             fields = (s["database"], s["schema"], s["name"])
+        case "foreign_key":
+            fields = (s["database"], s["schema"], s["table"], s["name"])
         case "extension":
             fields = (s["database"], s["name"])
         case "security-operation" | "maintenance-operation":
@@ -208,7 +217,7 @@ def resource_key(item):
         case "catalog-adoption":
             fields = (s["instance"], item["project"], s["observed_sha256"])
         case "sql-release":
-            fields = (s["instance"], s["database"], s["schema"], s["tag"])
+            fields = (s["instance"], s["database"], s["schema"], s["plan_dir"], s["tag"])
         case "migration":
             fields = (s["database"], s["schema"], s["table"], s["column"]["name"])
     return (kind, *fields)
@@ -227,6 +236,8 @@ def immediate_requirements(item):
     for field in ("owner", "grantee", "creator", "group", "member"):
         if field in s:
             required.add(("role", s[field]))
+    if kind == "foreign_key":
+        required.add(("schema", s["database"], s["referenced_schema"]))
     if kind in ("index", "migration"):
         required.add(("table", s["database"], s["schema"], s["table"]))
     return required
@@ -289,12 +300,21 @@ def plan(items, *, policy=None):
                 raise Invalid("Extensão requer schema dedicado")
             if kind == "access" and s["privilege"] == "CREATE" and purpose != "consumer":
                 raise Invalid("CREATE confinado a schemas consumer")
-            if kind == "access" and s["target"] in ("table", "sequence") and purpose != "consumer":
+            if (
+                kind == "access"
+                and s["target"] in {"table", "column", "view", "function", "sequence"}
+                and purpose != "consumer"
+            ):
                 table = ("table", s["database"], s["schema"], s["name"])
                 if purpose != "managed" or s["target"] != "table" or by_key.get(table) not in deps:
                     raise Invalid("Access requer objeto gerido declarado ou schema consumer")
             if kind == "default_privileges" and purpose != "consumer":
                 raise Invalid("Default privileges requer schema consumer")
+        if kind == "foreign_key":
+            for schema_name in {s["schema"], s["referenced_schema"]}:
+                schema_key = ("schema", s["database"], schema_name)
+                if items[by_key[schema_key]]["spec"]["purpose"] != "consumer":
+                    raise Invalid("FK entre releases exige schemas consumer na mesma base")
         if kind in ("migration", "index"):
             table = items[by_key["table", s["database"], s["schema"], s["table"]]]["spec"]
             columns = {c["name"] for c in table["columns"]}

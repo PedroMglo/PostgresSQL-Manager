@@ -4,18 +4,24 @@ import base64
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 
-from scripts.pgmanager.contracts import Invalid, canonical, digest, read, validate
-from scripts.pgmanager.github import report
+from scripts.pgmanager.contracts import ROOT, Invalid, canonical, digest, read, validate
+from scripts.pgmanager.github import PUBLIC_MANAGER, report
 from scripts.pgmanager.postgres import Blocked
 from scripts.pgmanager.receipts import crypto, preflight_key, sign
+from scripts.pgmanager.sealed_approvals import code_git
 
 from ..adapters.postgres import confirm_instance, connection
 from ..adapters.sqitch import run, snapshot
 from ..catalog import Catalog
 from ..operations.authority import approved_job, private_input
 from ..operations.state import atomic_json, private_dir
+
+
+def release_schema_names(spec):
+    return sorted([spec["schema"], *spec.get("additional_schemas", [])])
 
 
 def scope(catalog, grant):
@@ -34,7 +40,13 @@ def scope(catalog, grant):
         or spec["environment"] != instance["environment"]
         or database != spec["database"]
         or schema != spec["schema"]
-        or spec["registry"] in {schema, "public", "information_schema", "manager_internal"}
+        or release_schema_names(spec) != catalog.binding_schema_names(binding)
+        or (
+            "registry" in binding
+            and catalog.get("schemas", binding["registry"])["name"] != spec["registry"]
+        )
+        or spec["registry"]
+        in [*release_schema_names(spec), "public", "information_schema", "manager_internal"]
         or spec["registry"].startswith("pg_")
         or binding["manager"] != "sqitch"
         or not role["login"]
@@ -61,18 +73,19 @@ def preflight(db, instance, role, spec):
     table_writes = "INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER"
     if instance["major"] >= 17:
         table_writes += ",MAINTAIN"
+    schemas = [*release_schema_names(spec), spec["registry"]]
     row = db.execute(
         """
         WITH outside_scope AS (
-            SELECT oid, nspname FROM pg_namespace
-            WHERE nspname NOT IN (%(schema)s, %(registry)s, 'information_schema')
+            SELECT oid, nspowner FROM pg_namespace
+            WHERE nspname <> ALL(%(schemas)s::text[]) AND nspname <> 'information_schema'
               AND left(nspname, 3) <> 'pg_'
         )
         SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
                OR has_database_privilege(current_user, current_database(), 'CREATE')
                OR EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid)
                OR EXISTS (SELECT FROM outside_scope n
-                          WHERE has_schema_privilege(n.oid, 'CREATE'))
+                          WHERE n.nspowner = r.oid OR has_schema_privilege(n.oid, 'CREATE'))
                OR EXISTS (
                    SELECT FROM pg_class c JOIN outside_scope n ON n.oid = c.relnamespace
                    WHERE c.relowner = r.oid OR CASE
@@ -87,23 +100,43 @@ def preflight(db, instance, role, spec):
                    SELECT FROM pg_proc p JOIN outside_scope n ON n.oid = p.pronamespace
                    WHERE p.proowner = r.oid OR (p.prosecdef AND has_function_privilege(p.oid, 'EXECUTE'))
                ) AS elevated,
-               EXISTS (SELECT FROM pg_namespace WHERE nspname = %(schema)s AND nspowner = r.oid)
-               AND EXISTS (SELECT FROM pg_namespace WHERE nspname = %(registry)s AND nspowner = r.oid)
+               (SELECT count(*) FROM pg_namespace
+                WHERE nspname = ANY(%(schemas)s::text[]) AND nspowner = r.oid) = cardinality(%(schemas)s::text[])
                AND to_regclass(format('%%I.changes', %(registry)s::text)) IS NOT NULL AS ready
         FROM pg_roles r WHERE rolname = current_user
         """,
-        {"schema": spec["schema"], "registry": spec["registry"], "table_writes": table_writes},
+        {"schemas": schemas, "registry": spec["registry"], "table_writes": table_writes},
     ).fetchone()
     if row["elevated"] or not row["ready"]:
         raise Blocked("Role Sqitch excessiva ou registry/schema por preparar")
 
 
-def verify_dev(catalog, spec, repository, project):
+def artifact_source(api, grant, binding):
+    spec = grant["request"]["spec"]
+    if binding.get("managed_plan") == "domain-audit":
+        if spec["plan_dir"] != "deployments/domain-audit":
+            raise Invalid("O binding de auditoria exige o plano domain-audit do Manager")
+        try:
+            code_git("merge-base", "--is-ancestor", spec["revision"], "HEAD")
+        except CalledProcessError:
+            raise Invalid(
+                "Revisão do plano de auditoria fora do histórico do Manager fixado"
+            ) from None
+        return ROOT, PUBLIC_MANAGER
+    origin = grant["source"]["repository"]
+    ancestor = api.get(f"repos/{origin}/compare/{spec['revision']}...{grant['source']['commit']}")
+    if ancestor["merge_base_commit"]["sha"] != spec["revision"]:
+        raise Invalid("Revisão do plano fora do histórico aprovado")
+    return Path(os.environ["PGMANAGER_SOURCE_ROOT"]) / origin, None
+
+
+def verify_dev(catalog, spec, repository, project, artifact_repository):
     if spec["environment"] == "dev":
         return
     binding = catalog.get("bindings", spec["dev_binding"])
     instance = catalog.get("instances", binding["instance"])
     consumer = catalog.get("projects", binding["project"])
+    target = catalog.get("bindings", spec["binding"])
     database = catalog.get("databases", binding["database"])
     schema = catalog.get("schemas", binding["schema"])
     if (
@@ -111,6 +144,8 @@ def verify_dev(catalog, spec, repository, project):
         or instance["environment"] != "dev"
         or consumer["repository"] != repository
         or schema["name"] != spec["schema"]
+        or catalog.binding_schema_names(binding) != release_schema_names(spec)
+        or binding.get("managed_plan") != target.get("managed_plan")
     ):
         raise Blocked("Binding DEV fora do âmbito da promoção")
     receipt = read(private_input("PGMANAGER_DEV_RECEIPT_FILE"))
@@ -136,7 +171,9 @@ def verify_dev(catalog, spec, repository, project):
         or proof.get("binding") != binding["id"]
         or proof.get("database") != database["name"]
         or proof.get("schema") != schema["name"]
+        or sorted(proof.get("additional_schemas", [])) != sorted(spec.get("additional_schemas", []))
         or proof["source_repository"] != repository
+        or proof.get("artifact_repository") != artifact_repository
         or proof["source_commit"] != spec["revision"]
         or proof["release_tag"] != spec["tag"]
         or proof["plan_dir"] != spec["plan_dir"]
@@ -148,12 +185,12 @@ def deploy_release(api, policy, snapshot_sha, sha, verify_authority):
     grant, guard = approved_job(api, policy, snapshot_sha, sha, "sql-release", verify_authority)
     spec = grant["request"]["spec"]
     origin = grant["source"]["repository"]
-    ancestor = api.get(f"repos/{origin}/compare/{spec['revision']}...{grant['source']['commit']}")
-    if ancestor["merge_base_commit"]["sha"] != spec["revision"]:
-        raise Invalid("Revisão do plano fora do histórico aprovado")
     catalog = Catalog(read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024))
     instance, role = scope(catalog, grant)
-    verify_dev(catalog, spec, origin, grant["request"]["project"])
+    source, artifact_repository = artifact_source(
+        api, grant, catalog.get("bindings", spec["binding"])
+    )
+    verify_dev(catalog, spec, origin, grant["request"]["project"], artifact_repository)
 
     service_file = private_input("PGSERVICEFILE")
     receipt_key = private_input("PGMANAGER_RECEIPT_KEY_FILE")
@@ -168,7 +205,6 @@ def deploy_release(api, policy, snapshot_sha, sha, verify_authority):
     guard()
     with connection(service, dbname) as db:
         preflight(db, instance, role, spec)
-    source = Path(os.environ["PGMANAGER_SOURCE_ROOT"]) / origin
     with TemporaryDirectory(prefix="pgmanager-sqitch-") as path:
         bundle = Path(path)
         snapshot(source, spec["revision"], spec["plan_dir"], bundle)
@@ -201,11 +237,17 @@ def deploy_release(api, policy, snapshot_sha, sha, verify_authority):
                 "environment": spec["environment"],
                 "source_commit": spec["revision"],
                 "source_repository": origin,
+                **({"artifact_repository": artifact_repository} if artifact_repository else {}),
                 "release_tag": spec["tag"],
                 "plan_dir": spec["plan_dir"],
                 "binding": spec["binding"],
                 "database": dbname,
                 "schema": spec["schema"],
+                **(
+                    {"additional_schemas": sorted(spec["additional_schemas"])}
+                    if "additional_schemas" in spec
+                    else {}
+                ),
             },
             "run": os.environ["GITHUB_RUN_ID"],
         },

@@ -322,6 +322,46 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
+        "dependentRequired": {
+          "table": [
+            "schema"
+          ],
+          "view": [
+            "schema"
+          ],
+          "column": [
+            "table"
+          ],
+          "function": [
+            "schema",
+            "argument_types"
+          ],
+          "argument_types": [
+            "function"
+          ]
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "table",
+                "view"
+              ]
+            },
+            {
+              "required": [
+                "function",
+                "table"
+              ]
+            },
+            {
+              "required": [
+                "function",
+                "view"
+              ]
+            }
+          ]
+        },
         "required": [
           "id",
           "project",
@@ -347,6 +387,12 @@
           "schema": {
             "$ref": "control-plane-common.schema.json#/$defs/id"
           },
+          "table": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "view": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
           "role": {
             "$ref": "control-plane-common.schema.json#/$defs/id"
           },
@@ -355,7 +401,10 @@
               "CONNECT",
               "TEMPORARY",
               "USAGE",
-              "CREATE"
+              "CREATE",
+              "SELECT",
+              "INSERT",
+              "EXECUTE"
             ]
           },
           "classification": {
@@ -363,6 +412,88 @@
               "manager",
               "external"
             ]
+          },
+          "column": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "function": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "argument_types": {
+            "$ref": "control-plane-common.schema.json#/$defs/argument_types"
+          }
+        }
+      }
+    },
+    "foreign_keys": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "project",
+          "instance",
+          "classification",
+          "name",
+          "database",
+          "schema",
+          "table",
+          "columns",
+          "referenced_schema",
+          "referenced_table",
+          "referenced_columns"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "project": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "instance": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "classification": {
+            "enum": [
+              "manager",
+              "external"
+            ]
+          },
+          "name": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "database": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "schema": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "table": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "columns": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "control-plane-common.schema.json#/$defs/identifier"
+            }
+          },
+          "referenced_schema": {
+            "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "referenced_table": {
+            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+          },
+          "referenced_columns": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "control-plane-common.schema.json#/$defs/identifier"
+            }
           }
         }
       }
@@ -409,6 +540,17 @@
               "dlt",
               "external"
             ]
+          },
+          "managed_plan": {
+            "const": "domain-audit"
+          },
+          "additional_schemas": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "control-plane-common.schema.json#/$defs/id"
+            }
           },
           "registry": {
             "$ref": "control-plane-common.schema.json#/$defs/id"
