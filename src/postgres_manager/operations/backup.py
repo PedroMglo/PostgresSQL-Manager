@@ -4,10 +4,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from ..adapters.docker import diagnostic, docker, query, run
@@ -28,26 +30,119 @@ def secure_key():
     return key
 
 
-def backup_status():
-    files = sorted((STATE / "backups").glob("pgops-*.gpg"))
+def file_snapshot(path):
+    observed = path.lstat()
+    if not stat.S_ISREG(observed.st_mode):
+        raise ValueError("O arquivo não é um ficheiro regular")
+    return {
+        "device": observed.st_dev,
+        "inode": observed.st_ino,
+        "bytes": observed.st_size,
+        "modified_ns": observed.st_mtime_ns,
+        "changed_ns": observed.st_ctime_ns,
+    }
+
+
+@contextmanager
+def offsite_directory(*, create=False):
+    configured = os.environ.get("POSTGRES_OPS_OFFSITE_MOUNT")
+    if not configured:
+        raise RuntimeError("Destino independente por configurar; backup local preservado")
+    mount = Path(configured)
+    if mount.is_symlink() or not mount.is_mount():
+        raise RuntimeError("Disco independente não montado; backup local preservado")
+    expected_mount = mount.stat()
+    device = expected_mount.st_dev
+    identity = (device, expected_mount.st_ino)
+    if device == STATE.stat().st_dev:
+        raise RuntimeError("Disco independente não montado; backup local preservado")
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW
+    mount_fd = os.open(mount, flags)
+    try:
+        opened = os.fstat(mount_fd)
+        if (opened.st_dev, opened.st_ino) != identity:
+            raise RuntimeError("O volume independente mudou; backup local preservado")
+        # A referência aberta impede fallback para o diretório sob o mountpoint.
+        if create:
+            private_dir(Path(f"/proc/self/fd/{mount_fd}/postgres-ops"))
+        directory_fd = os.open("postgres-ops", flags, dir_fd=mount_fd)
+        try:
+            observed = os.fstat(directory_fd)
+            if (
+                observed.st_dev != device
+                or observed.st_uid != os.getuid()
+                or observed.st_mode & 0o077
+            ):
+                raise RuntimeError("Diretório da cópia independente inseguro")
+            yield Path(f"/proc/self/fd/{directory_fd}"), directory_fd
+            current = mount.stat()
+            if not mount.is_mount() or (current.st_dev, current.st_ino) != identity:
+                raise RuntimeError("O volume independente mudou; backup local preservado")
+        finally:
+            os.close(directory_fd)
+    finally:
+        os.close(mount_fd)
+
+
+def independent_copy_status(archive, local, *, verify):
+    receipt_path = STATE / "last-offsite.json"
+    try:
+        receipt = json.loads(receipt_path.read_text())
+    except FileNotFoundError:
+        return "MISSING"
+    except (OSError, ValueError):
+        return "UNVERIFIED"
+    if not isinstance(receipt, dict) or receipt.get("status") != "PASS":
+        return "UNVERIFIED"
+    digest = receipt.get("sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        return "UNVERIFIED"
+    if receipt.get("archive") != archive.name:
+        return "MISSING"
+    try:
+        with offsite_directory() as (directory, directory_fd):
+            copy = directory / archive.name
+            remote = file_snapshot(copy)
+            if (
+                remote["device"] != os.fstat(directory_fd).st_dev
+                or remote["bytes"] != local["bytes"]
+            ):
+                return "DRIFT"
+            if verify:
+                verified = (
+                    sha256(archive) == digest == sha256(copy)
+                    and file_snapshot(archive) == local
+                    and file_snapshot(copy) == remote
+                )
+            elif "local_file" in receipt and "offsite_file" in receipt:
+                verified = local == receipt["local_file"] and remote == receipt["offsite_file"]
+            else:
+                return "UNVERIFIED"
+            return "VERIFIED" if verified else "DRIFT"
+    except FileNotFoundError:
+        return "MISSING"
+    except (OSError, RuntimeError):
+        return "UNAVAILABLE"
+    except ValueError:
+        return "DRIFT"
+
+
+def backup_status(*, verify_offsite=False):
+    files = sorted(
+        p for p in (STATE / "backups").glob("pgops-*.gpg") if not p.is_symlink() and p.is_file()
+    )
     if not files:
         return {"status": "MISSING", "age_hours": None}
     newest = files[-1]
-    age = (time.time() - newest.stat().st_mtime) / 3600
-    offsite_file = STATE / "last-offsite.json"
-    offsite = json.loads(offsite_file.read_text()) if offsite_file.exists() else {}
-    independent = (
-        "VERIFIED"
-        if offsite.get("archive") == newest.name and offsite.get("sha256") == sha256(newest)
-        else "MISSING"
-    )
+    local = file_snapshot(newest)
+    age = (time.time_ns() - local["modified_ns"]) / 3_600_000_000_000
     return {
         "status": "OK" if age < 30 else "STALE",
         "age_hours": round(age, 2),
         "archive": newest.name,
         "count": len(files),
-        "independent_copy": independent,
-        "bytes": newest.stat().st_size,
+        "independent_copy": independent_copy_status(newest, local, verify=verify_offsite),
+        "bytes": local["bytes"],
         "last_attempt": json.loads((STATE / "last-attempt.json").read_text())
         if (STATE / "last-attempt.json").exists()
         else {},
@@ -88,9 +183,20 @@ def sha256(path):
     return h.hexdigest()
 
 
-def backup():
+def source_identity():
+    return query("""
+        SELECT system_identifier::text,
+               current_setting('server_version_num')::integer / 10000 AS major
+        FROM pg_control_system()
+        """)[0]
+
+
+def backup(expected_source=None):
     key = secure_key()
     del key
+    source = source_identity()
+    if expected_source is not None and source != expected_source:
+        raise ValueError("Origem Docker difere da instância aprovada para backup")
     dest = STATE / "backups"
     private_dir(dest)
     dbs = diagnostic("databases")
@@ -102,6 +208,7 @@ def backup():
         "contract": "postgres-ops.backup.v1",
         "started_at": now(),
         "instance": inspect(),
+        "source": source,
         "databases": [],
         "files": {},
         "scope": "cluster logical; snapshots por DB, sem consistência entre DBs; sem ficheiros TLS privados ou dados externos ao cluster",
@@ -166,6 +273,8 @@ def backup():
         (area / "auto.conf").write_bytes(docker("exec", CONTAINER, "cat", auto))
         for path in area.iterdir():
             manifest["files"][path.name] = sha256(path)
+        if source_identity() != source:
+            raise RuntimeError("A identidade PostgreSQL mudou durante a captura")
         manifest["finished_at"] = now()
         atomic_json(area / "manifest.json", manifest)
         tar = area / "backup.tar"
@@ -191,6 +300,7 @@ def backup():
             "archive": final.name,
             "sha256": sha256(final),
             "databases": len(manifest["databases"]),
+            "source": source,
         }
         atomic_json(STATE / "last-backup.json", receipt)
         # Apenas arquivos com o padrão estrito deste programa; nunca seguir symlinks.
@@ -209,58 +319,109 @@ def backup():
 def safe_unpack(archive, area):
     with tarfile.open(archive) as tar:
         members = tar.getmembers()
-        names = [m.name for m in members]
-        if len(names) != len(set(names)) or any(
-            not m.isfile() or "/" in m.name or m.name in (".", "..") for m in members
+        names = {member.name for member in members}
+        if len(names) != len(members) or any(
+            not member.isfile()
+            or "/" in member.name
+            or member.name in ("", ".", "..", Path(archive).name)
+            for member in members
         ):
             raise ValueError("Arquivo com entradas inseguras/duplicadas")
+        if "manifest.json" not in names:
+            raise ValueError("Arquivo sem manifesto")
+        with tar.extractfile("manifest.json") as payload:
+            manifest = json.load(payload)
+        if not isinstance(manifest, dict) or manifest.get("contract") != "postgres-ops.backup.v1":
+            raise ValueError("Contrato de backup desconhecido")
+
+        files = manifest.get("files")
+        databases = manifest.get("databases")
+        if not isinstance(files, dict) or not isinstance(databases, list):
+            raise ValueError("Inventário de backup inválido")
+        if files.keys() != names - {"manifest.json"} or "globals.sql" not in files:
+            raise ValueError("Manifesto não cobre exatamente os ficheiros do backup")
+
+        database_names, database_files = set(), set()
+        for database in databases:
+            if not isinstance(database, dict):
+                raise ValueError("Entrada de base de dados inválida")
+            name, filename = database.get("name"), database.get("file")
+            if not isinstance(name, str) or not name or "\0" in name:
+                raise ValueError("Nome de base de dados inválido")
+            if not isinstance(filename, str) or not re.fullmatch(r"db-\d{3}\.dump", filename):
+                raise ValueError("Nome de dump inválido")
+            if name in database_names or filename in database_files:
+                raise ValueError("Inventário de bases ou dumps duplicados")
+            database_names.add(name)
+            database_files.add(filename)
+        if database_files != {name for name in files if name.endswith(".dump")}:
+            raise ValueError("Inventário de bases diverge dos dumps autenticados")
+
         tar.extractall(area, members=members, filter="data")
-    manifest = json.loads((area / "manifest.json").read_text())
-    if manifest.get("contract") != "postgres-ops.backup.v1":
-        raise ValueError("Contrato de backup desconhecido")
-    for name, digest in manifest["files"].items():
-        if Path(name).name != name or sha256(area / name) != digest:
+    for name, digest in files.items():
+        if sha256(area / name) != digest:
             raise ValueError("Integridade do manifesto falhou")
-    for db in manifest["databases"]:
-        if db["file"] not in manifest["files"] or not re.fullmatch(r"db-\d{3}\.dump", db["file"]):
-            raise ValueError("Dump não autenticado pelo manifesto")
     return manifest
 
 
 def sync_offsite(path=None):
-    mount_path = os.environ.get("POSTGRES_OPS_OFFSITE_MOUNT")
-    if not mount_path:
-        raise RuntimeError("Destino independente por configurar; backup local preservado")
-    mount = Path(mount_path)
-    if not mount.is_mount() or mount.stat().st_dev == STATE.stat().st_dev:
-        raise RuntimeError("Disco independente não montado; backup local preservado")
-    dest = mount / "postgres-ops"
-    private_dir(dest)
-    files = sorted((STATE / "backups").glob("pgops-*.gpg"))
-    source = Path(path) if path else (files[-1] if files else None)
-    if source is None or source.is_symlink():
-        raise ValueError("Backup regular em falta")
-    final = dest / source.name
-    partial = dest / ("." + source.name + ".partial")
-    with source.open("rb") as src, partial.open("wb") as out:
-        shutil.copyfileobj(src, out)
-        out.flush()
-        os.fsync(out.fileno())
-    digest = sha256(source)
-    if sha256(partial) != digest:
-        raise RuntimeError("Cópia independente não corresponde ao arquivo")
-    partial.replace(final)
+    with offsite_directory(create=True) as (dest, directory_fd):
+        files = sorted((STATE / "backups").glob("pgops-*.gpg"))
+        source = Path(path) if path else (files[-1] if files else None)
+        if source is None:
+            raise ValueError("Backup regular em falta")
+        local = file_snapshot(source)
+        device = os.fstat(directory_fd).st_dev
+        if local["device"] == device:
+            raise ValueError("A origem e a cópia estão no mesmo dispositivo")
+        final = dest / source.name
+        digest = sha256(source)
+        try:
+            previous = file_snapshot(final)
+        except FileNotFoundError:
+            with tempfile.NamedTemporaryFile(dir=dest, prefix=".copy-", delete=False) as out:
+                partial = Path(out.name)
+                try:
+                    with source.open("rb") as src:
+                        shutil.copyfileobj(src, out)
+                    out.flush()
+                    os.fsync(out.fileno())
+                    if sha256(partial) != digest or file_snapshot(source) != local:
+                        raise RuntimeError("Cópia independente não corresponde ao arquivo estável")
+                    # Uma repetição concorrente nunca substitui um arquivo publicado.
+                    os.link(partial, final)
+                finally:
+                    partial.unlink(missing_ok=True)
+            os.fsync(directory_fd)
+            remote = file_snapshot(final)
+        else:
+            if (
+                previous["device"] != device
+                or sha256(final) != digest
+                or file_snapshot(final) != previous
+            ):
+                raise RuntimeError("A cópia independente existente diverge; arquivo preservado")
+            remote = previous
+        if file_snapshot(source) != local:
+            raise RuntimeError("O arquivo local mudou durante a verificação")
+        files = sorted(
+            p
+            for p in dest.iterdir()
+            if not p.is_symlink() and re.fullmatch(r"pgops-\d{8}T\d{12}Z\.gpg", p.name)
+        )
+        for old in files[:-14]:
+            old.unlink()
     atomic_json(
         STATE / "last-offsite.json",
-        {"status": "PASS", "at": now(), "archive": source.name, "sha256": digest},
+        {
+            "status": "PASS",
+            "at": now(),
+            "archive": source.name,
+            "sha256": digest,
+            "local_file": local,
+            "offsite_file": remote,
+        },
     )
-    files = sorted(
-        p
-        for p in dest.iterdir()
-        if not p.is_symlink() and re.fullmatch(r"pgops-\d{8}T\d{12}Z\.gpg", p.name)
-    )
-    for old in files[:-14]:
-        old.unlink()
     return {
         "status": "PASS",
         "archive": source.name,

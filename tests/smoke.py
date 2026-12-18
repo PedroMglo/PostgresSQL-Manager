@@ -26,7 +26,13 @@ if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
 
 
 with tempfile.TemporaryDirectory() as temp:
-    env = dict(os.environ, POSTGRES_OPS_STATE=temp, POSTGRES_OPS_CONTAINER=name)
+    env = dict(
+        os.environ,
+        POSTGRES_OPS_STATE=temp,
+        POSTGRES_OPS_CONTAINER=name,
+        POSTGRES_OPS_DOCKER_CONTEXT="default",
+        POSTGRES_OPS_OFFSITE_MOUNT="",
+    )
     docker(
         "run",
         "-d",
@@ -68,13 +74,57 @@ with tempfile.TemporaryDirectory() as temp:
         metrics = json.loads(observed.stdout)[0]
         if metrics["connections"] != 1 or metrics["background_processes"] < 1:
             raise RuntimeError("Background processes incorrectly counted as client connections")
+        if metrics["superuser_reserved_connections"] != 3 or metrics["reserved_connections"] != 0:
+            raise RuntimeError("PostgreSQL connection reserves were not reported")
+        archive = metrics["wal_archive"]
+        archive.pop("stats_reset")
+        if archive != {
+            "mode": "off",
+            "wal_level": "replica",
+            "archived_count": 0,
+            "failed_count": 0,
+            "last_archived_time": None,
+            "last_failed_time": None,
+        }:
+            raise RuntimeError("Unexpected archive diagnostics on the synthetic server")
         # O runner não tem SSD independente; backup local deve existir apesar da falha da cópia.
-        p = subprocess.run(ctl + ["backup"], env=env, capture_output=True)
+        system_identifier = docker(
+            "exec",
+            name,
+            "psql",
+            "-XqAt",
+            "-U",
+            "postgres",
+            "-c",
+            "SELECT system_identifier FROM pg_control_system()",
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        approved = ["--expected-source", system_identifier, "18"]
+        different = ["--expected-source", str(int(system_identifier) + 1), "18"]
+        refused = subprocess.run(ctl + ["backup", *different], env=env, capture_output=True)
+        if refused.returncode != 1 or (Path(temp) / "last-backup.json").exists():
+            raise RuntimeError("Backup accepted a mismatched physical identity")
+        p = subprocess.run(ctl + ["backup", *approved], env=env, capture_output=True)
         if p.returncode != 1 or not list((Path(temp) / "backups").glob("pgops-*.gpg")):
             raise RuntimeError("Backup degraded path invalid")
-        subprocess.run(ctl + ["restore-test"], env=env, check=True)
+        refused = subprocess.run(ctl + ["restore-test", *different], env=env, capture_output=True)
+        if refused.returncode != 1 or (Path(temp) / "last-restore.json").exists():
+            raise RuntimeError("Restore accepted a mismatched physical source")
+        restored = subprocess.run(
+            ctl + ["restore-test", *approved], env=env, check=True, capture_output=True
+        )
+        expected = {"system_identifier": system_identifier, "major": 18}
+        backup_receipt = json.loads((Path(temp) / "last-backup.json").read_text())
+        if (
+            backup_receipt["source"] != expected
+            or json.loads(restored.stdout)["source"] != expected
+        ):
+            raise RuntimeError("The capture and restore receipts must identify the same source")
+        print("PASS MESH-RESTORE-SCOPE-01 native capture and restore bind exact physical source")
     finally:
         docker("rm", "-f", name)
 
 subprocess.run([sys.executable, ROOT / "tests/compose_profiles.py"], check=True, timeout=60)
 subprocess.run(["bash", ROOT / "tests/mesh_recovery_smoke.sh"], check=True, timeout=240)
+subprocess.run(["bash", ROOT / "tests/mesh_recovery_smoke.sh", "--pitr"], check=True, timeout=120)

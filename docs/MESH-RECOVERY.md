@@ -45,8 +45,67 @@ Compara histórico ordenado, chaves primárias e ausência de grants PUBLIC
 em RAW. Deixa a federação vazia para replay declarativo. O replay virtual,
 rotação e revogação foram ensaiados separadamente na PoC do #28.
 
-A prova não exercita PITR, restauro dos cofres e certificados, volume real,
-paridade histórica nem mudança de endpoint operacional. Medir a duração
-com volumes representativos antes de estabelecer RPO/RTO. O reset do
-Airflow e qualquer cutover dependem de aprovação explícita e de ensaio
-operacional concluído.
+`bash tests/mesh_recovery_smoke.sh --restore-security` exercita `restore-test`
+com dois dumps cifrados. Além do conteúdo, o Manager compara a definição da
+base, owners, grants, default privileges e políticas RLS com os metadados do
+dump, e compara as roles, memberships e objetos globais. A comparação de
+dados também abrange os bytes, proprietários e grants de large objects
+incluídos pelo PostgreSQL no dump de dados. Se a representação SQL da
+estrutura divergir, o Manager restaura apenas a estrutura do dump autenticado
+num segundo cluster isolado com a mesma imagem. Compara os dois novos dumps
+de estrutura integralmente, incluindo ACL, owners e RLS. O recibo identifica
+se a comparação usou a representação direta do arquivo ou esse restauro
+de referência. O SQL fica fora dos recibos. Um
+recibo de restauro só é verificado para o hash aprovado e com as comparações
+de dados e de segurança concluídas. Um pedido ainda válido com evidência
+antiga apenas de dados volta a ensaiar o mesmo arquivo no destino descartável.
+
+O manifesto cobre todos os ficheiros do arquivo, incluindo as roles e os
+recursos globais. Antes de extrair, o ensaio confirma que cada base tem um
+dump próprio e que cada dump pertence ao inventário. A comparação de
+SHA-256 antecede o arranque do contentor de restauro.
+
+O backup lógico regista o `system_identifier` e o major da origem no
+manifesto cifrado e confirma a mesma origem no fim da captura. O workflow
+de manutenção exige essa identidade no backup e no restauro, compara-a
+com o catálogo aprovado e inclui o hash da identidade no recibo assinado.
+Uma cópia com a origem errada, ou sem origem autenticada, é recusada
+antes de arrancar o contentor de restauro. Os arquivos anteriores continuam
+disponíveis para ensaio local isolado. O resultado desses ensaios tem
+`source: null`; para uma nova prova assinada por ambiente, capturar um
+backup com origem autenticada.
+
+`bash tests/mesh_recovery_smoke.sh --pitr` verifica um backup físico e o
+arquivo WAL num contentor descartável sem rede. `MESH-PITR-01` confirma
+que o arranque falha quando faltam segmentos para atingir o ponto de
+restauro. `MESH-PITR-02` confirma que duas bases recuperam até ao mesmo
+ponto antes de uma publicação parcial. A origem arquiva também o WAL da
+escrita posterior para testar que o ponto de restauro é respeitado.
+
+Um restauro físico conserva o `system_identifier` do cluster de origem.
+Manter o destino isolado e verificar o endpoint e a exclusão mútua dos
+writers antes de qualquer novo binding. Os backups lógicos existentes e
+o arquivo físico têm procedimentos de recuperação próprios.
+[PITR no PostgreSQL 18](https://www.postgresql.org/docs/18/continuous-archiving.html)
+
+Para validar a recuperação operacional, confirmar arquivo WAL contínuo
+e independente, retenção, restauro dos cofres e certificados, volume real,
+paridade histórica e mudança de endpoint. O comando de diagnóstico em leitura
+`postgresctl metrics` mostra o modo de arquivo WAL, os totais de sucesso e
+falhas e as respetivas datas, sem expor o comando de arquivo ou os paths.
+Cruzar estas métricas com `postgresctl backup-status --verify-offsite` e o
+ensaio de restauro antes de validar a recuperação. O comando confirma o
+mount independente e relê ambas as cópias cifradas, comparando os SHA-256
+com o recibo da transferência. A monitorização periódica confirma a presença
+das cópias e os metadados registados na transferência, evitando a releitura
+completa dos arquivos. Distingue cópia ausente, destino indisponível,
+recibo por verificar e desvio. Um recibo anterior sem metadados dos ficheiros
+continua verificável através do comando explícito. Usar um mount e um estado
+privado próprios por ambiente. Uma repetição de `sync-offsite` volta a
+verificar uma cópia existente e preserva-a se o conteúdo divergir. O ensaio
+`bash tests/mesh_recovery_smoke.sh --offsite` verifica o fluxo num tmpfs
+montado num namespace descartável, incluindo o destino desmontado.
+
+Medir a duração com volumes
+representativos antes de estabelecer RPO/RTO. O reset do Airflow e qualquer
+cutover dependem de aprovação explícita e de ensaio operacional concluído.
