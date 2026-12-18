@@ -133,8 +133,15 @@
               "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
             },
             "name": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,62}(?![\\s\\S])"
+                },
+                {
+                  "const": "_dlt_loads"
+                }
+              ]
             },
             "grantee": {
               "type": "string",
@@ -148,6 +155,20 @@
                 "DELETE",
                 "REFERENCES"
               ]
+            }
+          },
+          "if": {
+            "properties": {
+              "name": {
+                "const": "_dlt_loads"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "privilege": {
+                "const": "SELECT"
+              }
             }
           }
         },

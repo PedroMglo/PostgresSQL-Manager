@@ -9,7 +9,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from scripts.pgmanager.contracts import Invalid, request  # noqa: E402
+
 from postgres_manager.catalog import KINDS, Catalog  # noqa: E402
+from postgres_manager.catalog.provisioning import build_spec  # noqa: E402
 from postgres_manager.catalog.reconcile import plan  # noqa: E402
 
 
@@ -42,6 +45,51 @@ class CatalogTests(unittest.TestCase):
                 value[collection][0][field] = invalid
                 with self.assertRaises(ValueError):
                     Catalog(value)
+
+    def test_dlt_load_metadata_is_an_explicit_read_only_grant(self):
+        value = copy.deepcopy(self.example)
+        raw = next(schema for schema in value["schemas"] if schema["id"] == "dev-raw")
+        raw.update(classification="manager", purpose="consumer")
+        grant = {
+            "id": "dev-load-history",
+            "project": "example-dev",
+            "instance": "test-dev",
+            "database": "dev-app",
+            "schema": "dev-raw",
+            "table": "_dlt_loads",
+            "role": "dev-deploy",
+            "classification": "manager",
+            "privilege": "SELECT",
+        }
+        value["grants"] = [grant]
+        spec, _ = build_spec(Catalog(value), "grant", grant)
+        item = {
+            "version": 1,
+            "kind": "access",
+            "id": "dev_load_history",
+            "project": "example",
+            "operation": "grant",
+            "depends_on": [],
+            "spec": spec,
+        }
+        self.assertEqual(request(item)["spec"]["name"], "_dlt_loads")
+        self.assertEqual(
+            request(item | {"spec": spec | {"name": "ordinary_table", "privilege": "UPDATE"}})[
+                "spec"
+            ]["privilege"],
+            "UPDATE",
+        )
+
+        for changes in ({"privilege": "UPDATE"}, {"name": "_dlt_pipeline_state"}):
+            with self.subTest(changes=changes), self.assertRaises(Invalid):
+                request(item | {"spec": spec | changes})
+        for changes in ({"privilege": "INSERT"}, {"table": "_dlt_pipeline_state"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                Catalog(value | {"grants": [grant | changes]})
+
+        raw["object_manager"] = "dbt"
+        with self.assertRaisesRegex(ValueError, "schema gerido por dlt"):
+            Catalog(value)
 
     def test_sqitch_additional_schemas_are_exclusive_and_owned(self):
         value = copy.deepcopy(self.example)

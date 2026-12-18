@@ -107,6 +107,10 @@ class Catalog:
                             allowed = {"SELECT"}
                             if schema["name"] != "audit":
                                 allowed.add("UPDATE")
+                        elif entry.get("table") == "_dlt_loads":
+                            if schema["object_manager"] != "dlt":
+                                raise ValueError("Grant de _dlt_loads exige schema gerido por dlt")
+                            allowed = {"SELECT"}
                         elif "table" in entry:
                             allowed = {"SELECT", "INSERT"}
                             if schema["name"] != "audit":
