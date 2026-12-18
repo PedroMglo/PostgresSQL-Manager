@@ -52,18 +52,29 @@ materializadas antes de considerar retirada integral. Um CONNECT revogado afeta
 ligações novas. Sessões já abertas mantêm o pedido em Drift até terminarem.
 
 Declare em `grants` o ID do schema consumer e o nome físico da relação.
-`table` aceita SELECT ou INSERT em tabelas regulares e particionadas.
+`table` aceita SELECT, INSERT, UPDATE e DELETE em tabelas regulares e
+particionadas. Aprove DELETE por nome de tabela quando o produto precisa
+de retirar linhas da projeção publicada. Nas relações de `audit`, a escrita
+declarativa permanece limitada a INSERT.
 `view` aceita SELECT numa view comum com nome explícito. O compilador
 gera o pedido v1 `access` correspondente. Declare também USAGE no schema
 quando a role precisar de o resolver. O reconciliador aguarda enquanto a
 relação não corresponder ao tipo aprovado. O catálogo verifica grants
-diretos, deteta delegação e distingue acesso herdado. Uma role de execução
+diretos, deteta delegação e distingue acesso herdado. A release tem de
+remover grants para `PUBLIC` da relação e das suas colunas. Uma exposição
+detetada durante a reconciliação bloqueia a confirmação do pedido. A
+correção da ACL pertence à release ou ao fluxo de alteração autorizado.
+Um grant direto pode ser retirado durante a correção. A verificação só
+confirma a revogação se o privilégio efetivo tiver terminado.
+Uma role de execução
 que acrescenta recibos mantém INSERT restrito à tabela aprovada, e o leitor
 de uma interface recebe SELECT exclusivamente na view aprovada.
 
-Para autorizar leitura de uma única coluna, declare `table`, `column` e
-`privilege: SELECT`. A verificação recusa permissões de leitura sobre toda
-a tabela. Para uma função, declare `function`, os `argument_types` ordenados
+Para autorizar leitura ou atualização de uma única coluna, declare
+`table`, `column` e o privilégio `SELECT` ou `UPDATE`. O schema
+`audit` admite apenas leitura ao nível de coluna. A verificação recusa
+uma concessão se a role já tiver esse privilégio sobre toda a tabela.
+Para uma função, declare `function`, os `argument_types` ordenados
 e `privilege: EXECUTE`. Use os nomes de tipos pg_catalog do contrato, por
 exemplo `[text, uuid, int8]` ou `[]` para uma função sem argumentos. A
 verificação exige a assinatura exata e a retirada prévia de EXECUTE de

@@ -301,9 +301,14 @@ def check_catalog_publication(desired, instance, policy, approvals, postgres):
             "CREATE TABLE models.fixture_append_receipt (id integer PRIMARY KEY, hidden text)"
         )
         db.execute("ALTER TABLE models.fixture_append_receipt OWNER TO fixture_home_dbt")
-        wrong_kind = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
-        assert wrong_kind[view]["status"] == "BLOCKED", wrong_kind[view]
-        assert wrong_kind[append]["status"] == "VERIFIED", wrong_kind[append]
+        db.execute("GRANT SELECT (hidden) ON models.fixture_append_receipt TO PUBLIC")
+        blocked = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert blocked[view]["status"] == "BLOCKED", blocked[view]
+        assert blocked[append]["status"] == "BLOCKED", blocked[append]
+        assert not db.execute(
+            "SELECT has_table_privilege('fixture_home_sql', 'models.fixture_append_receipt', 'INSERT')"
+        ).fetchone()[0]
+        db.execute("REVOKE SELECT (hidden) ON models.fixture_append_receipt FROM PUBLIC")
         db.execute("DROP TABLE models.fixture_publication_v1")
         db.execute(
             "CREATE VIEW models.fixture_publication_v1 AS SELECT id FROM models.fixture_append_receipt"
@@ -311,11 +316,19 @@ def check_catalog_publication(desired, instance, policy, approvals, postgres):
         db.execute("ALTER VIEW models.fixture_publication_v1 OWNER TO fixture_home_dbt")
         first = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
         assert first[view]["status"] == "VERIFIED" and first[view]["changed"]
+        assert first[append]["status"] == "VERIFIED" and first[append]["changed"]
         replay = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
         assert all(
             replay[sha]["status"] == "VERIFIED" and not replay[sha]["changed"] for sha in additions
         )
 
+        db.execute("GRANT SELECT ON models.fixture_publication_v1 TO PUBLIC")
+        public_view = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert public_view[view]["status"] == "BLOCKED", public_view[view]
+        assert not public_view[view].get("changed", False)
+        db.execute("REVOKE SELECT ON models.fixture_publication_v1 FROM PUBLIC")
+        restored = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert restored[view]["status"] == "VERIFIED" and not restored[view]["changed"]
         db.execute("SET ROLE fixture_home_sql")
         db.execute("INSERT INTO models.fixture_append_receipt VALUES (1, 'synthetic')")
         try:
@@ -341,6 +354,21 @@ def check_catalog_publication(desired, instance, policy, approvals, postgres):
             SELECT NOT has_table_privilege('fixture_home_reader', 'models.fixture_publication_v1', 'SELECT')
                AND has_table_privilege('fixture_home_sql', 'models.fixture_append_receipt', 'INSERT')
         """).fetchone() == (True,)
+
+        db.execute("GRANT SELECT (hidden) ON models.fixture_append_receipt TO PUBLIC")
+        withdrawn = reconcile(
+            postgres, decisions, {view: {}, append: {}}, lambda: None, policy=policy
+        )
+        assert withdrawn[append]["status"] == "REVOKED", withdrawn[append]
+        assert db.execute("""
+            SELECT NOT has_table_privilege('fixture_home_sql', 'models.fixture_append_receipt', 'INSERT')
+               AND has_column_privilege('fixture_home_sql', 'models.fixture_append_receipt', 'hidden', 'SELECT')
+        """).fetchone() == (True,)
+        db.execute("REVOKE SELECT (hidden) ON models.fixture_append_receipt FROM PUBLIC")
+        print(
+            f"MESH-ACL-PUBLIC-01 {env} PASS public column and view grants rejected; "
+            "clean replay and independent withdrawal verified"
+        )
     print(
         f"MESH-ACL-02 {env} PASS append-only runtime receipt, read-only view, wrong relation type and revocation"
     )
@@ -362,6 +390,11 @@ def check_catalog_exact_grants(desired, instance, policy, approvals, postgres):
         "table": "fixture_exact_receipt",
         "column": "id",
         "privilege": "SELECT",
+    }
+    update = column | {
+        "id": f"{env}-exact-receipt-hidden-update",
+        "column": "hidden",
+        "privilege": "UPDATE",
     }
     insert = scope | {
         "id": f"{env}-exact-receipt-insert",
@@ -386,7 +419,9 @@ def check_catalog_exact_grants(desired, instance, policy, approvals, postgres):
             pass
         else:
             raise AssertionError("Invalid column privilege or function signature admitted")
-    catalog = Catalog(desired | {"grants": desired["grants"] + [usage, insert, column, function]})
+    catalog = Catalog(
+        desired | {"grants": desired["grants"] + [usage, insert, column, function, update]}
+    )
     items = provisioning_requests(catalog, project, service)
     additions = items.keys() - approvals.keys()
     decisions = approvals | {
@@ -397,7 +432,8 @@ def check_catalog_exact_grants(desired, instance, policy, approvals, postgres):
         authorize_provisioning(catalog, policy, decisions, instance["system_identifier"])
         == "postgres"
     )
-    by_target = {items[sha]["spec"]["target"]: sha for sha in additions}
+    update_key = next(sha for sha in additions if items[sha]["spec"]["privilege"] == "UPDATE")
+    by_target = {items[sha]["spec"]["target"]: sha for sha in additions if sha != update_key}
     with psycopg.connect(service=service, dbname="fixture_home_platform", autocommit=True) as db:
         db.execute("CREATE TABLE models.fixture_exact_receipt (hidden text)")
         db.execute("ALTER TABLE models.fixture_exact_receipt OWNER TO fixture_home_dbt")
@@ -442,11 +478,15 @@ def check_catalog_exact_grants(desired, instance, policy, approvals, postgres):
             "INSERT INTO models.fixture_exact_receipt (id, hidden) VALUES (1, 'synthetic') ON CONFLICT (id) DO NOTHING"
         )
         assert db.execute("SELECT id FROM models.fixture_exact_receipt").fetchall() == [(1,)]
+        assert (
+            db.execute("UPDATE models.fixture_exact_receipt SET hidden = 'revised'").rowcount == 1
+        )
         assert db.execute(
             "SELECT models.fixture_receipt_status('synthetic',1::bigint)"
         ).fetchone() == (203,)
         for denied in (
             "SELECT hidden FROM models.fixture_exact_receipt",
+            "UPDATE models.fixture_exact_receipt SET id = 2",
             "SELECT models.fixture_receipt_status(1::bigint,'synthetic')",
         ):
             try:
@@ -456,13 +496,15 @@ def check_catalog_exact_grants(desired, instance, policy, approvals, postgres):
             else:
                 raise AssertionError("Role reached an unapproved column or overload")
         db.execute("RESET ROLE")
-        retired = reconcile(
-            postgres,
-            decisions,
-            {by_target["function"]: {}, by_target["column"]: {}},
-            lambda: None,
-            policy=policy,
-        )
+        db.execute("GRANT UPDATE ON models.fixture_exact_receipt TO fixture_home_raw")
+        broad_write = reconcile(postgres, decisions, {}, lambda: None, policy=policy)
+        assert broad_write[update_key]["status"] == "BLOCKED", broad_write[update_key]
+        withdrawals = {by_target["function"]: {}, by_target["column"]: {}, update_key: {}}
+        drift = reconcile(postgres, decisions, withdrawals, lambda: None, policy=policy)
+        assert drift[update_key]["status"] == "DRIFT", drift[update_key]
+        db.execute("REVOKE UPDATE ON models.fixture_exact_receipt FROM fixture_home_raw")
+        retired = reconcile(postgres, decisions, withdrawals, lambda: None, policy=policy)
+        assert retired[update_key]["status"] == "REVOKED", retired[update_key]
         assert retired[by_target["column"]]["status"] == "REVOKED"
         assert retired[by_target["function"]]["status"] == "REVOKED"
         assert db.execute("""

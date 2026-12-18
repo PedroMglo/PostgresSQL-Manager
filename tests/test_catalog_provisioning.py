@@ -81,6 +81,87 @@ class CatalogProvisioningTests(TestCase):
             with self.subTest(approval=approval), self.assertRaisesRegex(ValueError, "diverge"):
                 authorize_provisioning(self.catalog, self.policy, approval, "2001")
 
+    def test_exact_table_writes_preserve_append_only_audit(self):
+        for privilege in ("UPDATE", "DELETE"):
+            with self.subTest(privilege=privilege):
+                value = deepcopy(self.catalog.value)
+                schema = self.catalog.get("schemas", "dev-structured")
+                role = self.catalog.get("roles", schema["owner"])
+                grant = {
+                    "id": "test-projection-update",
+                    "classification": "manager",
+                    "project": schema["project"],
+                    "instance": schema["instance"],
+                    "database": schema["database"],
+                    "schema": schema["id"],
+                    "role": role["id"],
+                    "table": "cached_observations",
+                    "privilege": privilege,
+                }
+                value["grants"].append(grant)
+                candidate = Catalog(value)
+                items = provisioning_requests(candidate, schema["project"], schema["instance"])
+                granted = next(
+                    item for item in items.values() if item["id"] == "test_projection_update"
+                )
+                self.assertEqual(granted["spec"]["target"], "table")
+                self.assertEqual(granted["spec"]["name"], "cached_observations")
+                self.assertEqual(granted["spec"]["privilege"], privilege)
+                self.assertEqual(request(granted, policy=self.policy), granted)
+
+                incompatible = [{"view": "current_observations"}, {}]
+                if privilege == "DELETE":
+                    incompatible.append({"table": "cached_observations", "column": "id"})
+                for target in incompatible:
+                    trial = deepcopy(value)
+                    trial["grants"][-1] = {
+                        key: item for key, item in grant.items() if key != "table"
+                    } | target
+                    with (
+                        self.subTest(target=target),
+                        self.assertRaisesRegex(ValueError, "Privilégio não permitido"),
+                    ):
+                        Catalog(trial)
+
+                audit = deepcopy(value)
+                audit["schemas"].append(schema | {"id": "test-audit", "name": "audit"})
+                audit["grants"][-1] = grant | {
+                    "schema": "test-audit",
+                    "table": "product_publication",
+                }
+                with self.assertRaisesRegex(ValueError, "Privilégio não permitido"):
+                    Catalog(audit)
+
+    def test_exact_column_update_is_compiled_except_in_audit(self):
+        value = deepcopy(self.catalog.value)
+        schema = self.catalog.get("schemas", "dev-structured")
+        grant = {
+            "id": "test-column-update",
+            "classification": "manager",
+            "project": schema["project"],
+            "instance": schema["instance"],
+            "database": schema["database"],
+            "schema": schema["id"],
+            "role": schema["owner"],
+            "table": "observed_windows",
+            "column": "active",
+            "privilege": "UPDATE",
+        }
+        value["grants"].append(grant)
+        items = provisioning_requests(Catalog(value), schema["project"], schema["instance"])
+        update = next(item for item in items.values() if item["id"] == "test_column_update")
+        self.assertEqual(update["spec"]["target"], "column")
+        self.assertEqual(update["spec"]["column"], "active")
+        self.assertEqual(update["spec"]["privilege"], "UPDATE")
+        self.assertEqual(request(update, policy=self.policy), update)
+
+        value["schemas"].append(schema | {"id": "test-audit", "name": "audit"})
+        value["grants"][-1] = grant | {"schema": "test-audit"}
+        with self.assertRaisesRegex(ValueError, "Privilégio não permitido"):
+            Catalog(value)
+        with self.assertRaises(ValueError):
+            request(update | {"spec": update["spec"] | {"schema": "audit"}})
+
     def test_shared_executor_is_only_for_administrative_schemas_in_one_instance(self):
         value = deepcopy(self.catalog.value)
         value["projects"].append(
