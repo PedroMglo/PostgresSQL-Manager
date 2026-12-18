@@ -83,7 +83,12 @@ class CatalogTests(unittest.TestCase):
         for changes in ({"privilege": "UPDATE"}, {"name": "_dlt_pipeline_state"}):
             with self.subTest(changes=changes), self.assertRaises(Invalid):
                 request(item | {"spec": spec | changes})
-        for changes in ({"privilege": "INSERT"}, {"table": "_dlt_pipeline_state"}):
+        for changes in (
+            {"privilege": "INSERT"},
+            {"table": "_dlt_pipeline_state"},
+            {"column": "load_id"},
+            {"column": "load_id", "privilege": "UPDATE"},
+        ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 Catalog(value | {"grants": [grant | changes]})
 

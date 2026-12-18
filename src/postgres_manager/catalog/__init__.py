@@ -101,16 +101,18 @@ class Catalog:
                         schema = self.get("schemas", entry["schema"])
                         if schema.get("purpose") != "consumer":
                             raise ValueError("Grant sobre objeto requer schema consumer")
-                        if "function" in entry:
+                        if entry.get("table") == "_dlt_loads":
+                            if schema["object_manager"] != "dlt" or "column" in entry:
+                                raise ValueError(
+                                    "Grant de _dlt_loads exige a tabela num schema gerido por dlt"
+                                )
+                            allowed = {"SELECT"}
+                        elif "function" in entry:
                             allowed = {"EXECUTE"}
                         elif "column" in entry:
                             allowed = {"SELECT"}
                             if schema["name"] != "audit":
                                 allowed.add("UPDATE")
-                        elif entry.get("table") == "_dlt_loads":
-                            if schema["object_manager"] != "dlt":
-                                raise ValueError("Grant de _dlt_loads exige schema gerido por dlt")
-                            allowed = {"SELECT"}
                         elif "table" in entry:
                             allowed = {"SELECT", "INSERT"}
                             if schema["name"] != "audit":
