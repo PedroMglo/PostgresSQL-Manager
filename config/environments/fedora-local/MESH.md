@@ -12,6 +12,15 @@ variáveis do ambiente de shell que sobreponham o ficheiro. O Compose mantém
 a verificação do marker do cluster PG18 e recusa um volume vazio. Os perfis
 definem `PGMANAGER_EXPECTED_ENVIRONMENT` e recusam o arranque com um marker
 do outro ambiente.
+Para Mesh DEV com acesso por rede interna, acrescentar
+`mesh-dev-no-host-port.compose.yml` como último ficheiro Compose. Validar o
+render antes da intervenção. Este overlay remove apenas as publicações da
+porta PostgreSQL no anfitrião. A manutenção recria exclusivamente o serviço
+`postgres`, com a imagem, os volumes e as redes que já constam do deployment.
+Conservar a configuração anterior para rollback e verificar a identidade,
+o socket administrativo, a folha TLS e a conectividade na rede autorizada.
+A reposição do mapeamento anterior usa a mesma recriação controlada.
+
 O projeto atribui armazenamento, certificados, configuração e recuperação
 por instância. Projetos Compose distintos precisam também de roots, redes,
 endpoints e credenciais distintos. O catálogo autoritativo fixa os
