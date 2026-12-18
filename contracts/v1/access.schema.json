@@ -227,11 +227,22 @@
             },
             "privilege": {
               "enum": [
-                "SELECT"
+                "SELECT",
+                "UPDATE"
               ]
             },
             "column": {
               "$ref": "control-plane-common.schema.json#/$defs/identifier"
+            }
+          },
+          "if": {
+            "properties": {
+              "schema": { "const": "audit" }
+            }
+          },
+          "then": {
+            "properties": {
+              "privilege": { "const": "SELECT" }
             }
           }
         },
