@@ -69,8 +69,9 @@ def doctor():
     if space.free / space.total < 0.15:
         issues.append("disk_free_below_15pct")
     bs = backup_status()
-    if bs.get("independent_copy") != "VERIFIED":
-        issues.append("independent_copy_missing")
+    copy_status = bs.get("independent_copy", "MISSING")
+    if copy_status != "VERIFIED":
+        issues.append("independent_copy_" + copy_status.lower())
     if bs["status"] != "OK":
         issues.append("backup_" + bs["status"].lower())
     if bs.get("last_attempt") and bs["last_attempt"]["status"] != "PASS":

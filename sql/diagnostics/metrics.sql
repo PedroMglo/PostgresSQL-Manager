@@ -4,6 +4,8 @@ SELECT current_setting('server_version') AS version,
  (SELECT count(*) FROM pg_stat_activity WHERE backend_type<>'client backend') AS background_processes,
  (SELECT sum(sessions) FROM pg_stat_database WHERE datname IS NOT NULL) AS sessions_started,
  current_setting('max_connections')::int AS max_connections,
+ current_setting('superuser_reserved_connections')::int AS superuser_reserved_connections,
+ current_setting('reserved_connections')::int AS reserved_connections,
  (SELECT count(*) FROM pg_stat_activity WHERE state='active' AND pid<>pg_backend_pid()) AS active,
  (SELECT count(*) FROM pg_stat_activity WHERE state='idle') AS idle,
  (SELECT count(*) FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND xact_start<now()-interval '5 minutes') AS long_transactions,
@@ -16,5 +18,11 @@ SELECT current_setting('server_version') AS version,
  (SELECT sum(temp_bytes) FROM pg_stat_database) AS temp_bytes,
  (SELECT min(stats_reset) FROM pg_stat_database) AS oldest_stats_reset,
  (SELECT row_to_json(w) FROM pg_stat_wal w) AS wal,
+ (SELECT row_to_json(a) FROM (
+     SELECT current_setting('archive_mode') AS mode,
+            current_setting('wal_level') AS wal_level,
+            archived_count, failed_count, last_archived_time, last_failed_time, stats_reset
+     FROM pg_stat_archiver
+ ) a) AS wal_archive,
  (SELECT row_to_json(c) FROM pg_stat_checkpointer c) AS checkpoints,
  (SELECT json_agg(i) FROM pg_stat_io i) AS io;

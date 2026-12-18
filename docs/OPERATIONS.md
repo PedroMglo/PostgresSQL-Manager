@@ -119,5 +119,10 @@ Reveja ACLs materializadas e resolva-as com autorização específica.
 Para recuperação, use backup-status, backup e restore-test do postgresctl sob
 a política de custódia do host. Aprove um destino independente para a cópia
 cifrada e preserve a chave e os manifests privados. O restauro de teste é
-isolado e compara conteúdo, catálogos, roles e ACLs. O restauro sobre serviço
+isolado e compara conteúdo, definições PostgreSQL, roles, memberships e ACLs
+com o arquivo autenticado. Divergências no SQL de metadados interrompem o
+ensaio, incluindo diferenças que precisem de análise numa atualização de
+versão. O workflow de manutenção exige a origem física registada no
+manifesto cifrado. O comando local aceita `--expected-source SYSTEM_IDENTIFIER MAJOR`
+para executar a mesma verificação. O restauro sobre serviço
 ativo ou a transição de ownership exige uma janela autorizada.

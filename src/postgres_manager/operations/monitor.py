@@ -19,11 +19,6 @@ def main():
         old = json.loads(previous.read_text()) if previous.exists() else {}
         if result["metrics"]["deadlocks"] > old.get("deadlocks", result["metrics"]["deadlocks"]):
             result["issues"].append("deadlocks_increased")
-        offsite = STATE / "last-offsite.json"
-        if not offsite.exists() or json.loads(offsite.read_text())["archive"] != result[
-            "backup"
-        ].get("archive"):
-            result["issues"].append("independent_copy_missing")
         for db in diagnostic("databases"):
             if db["xid_age"] > 1000000000:
                 result["issues"].append("transaction_id_age_high")
