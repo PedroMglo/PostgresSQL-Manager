@@ -103,8 +103,14 @@ class Catalog:
                             raise ValueError("Grant sobre objeto requer schema consumer")
                         if "function" in entry:
                             allowed = {"EXECUTE"}
-                        elif "table" in entry and "column" not in entry:
+                        elif "column" in entry:
+                            allowed = {"SELECT"}
+                            if schema["name"] != "audit":
+                                allowed.add("UPDATE")
+                        elif "table" in entry:
                             allowed = {"SELECT", "INSERT"}
+                            if schema["name"] != "audit":
+                                allowed.update(("UPDATE", "DELETE"))
                         else:
                             allowed = {"SELECT"}
                     elif "schema" in entry:

@@ -160,17 +160,37 @@ def membership(db, s):
     ).fetchall()
 
 
-def column_access_state(db, s):
+def reject_public_relation_acl(db, oid):
+    public = one(
+        db,
+        """
+        SELECT EXISTS (
+            SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl
+            WHERE c.oid=%s AND acl.grantee=0
+            UNION ALL
+            SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) acl
+            WHERE a.attrelid=%s AND a.attnum > 0 AND NOT a.attisdropped AND acl.grantee=0
+        )
+        """,
+        oid,
+        oid,
+    )[0]
+    if public:
+        raise Blocked("A release deve revogar o acesso de PUBLIC à relação e às colunas")
+
+
+def column_access_state(db, s, retired):
     target = one(
         db,
         """
-        SELECT c.oid, a.attnum, has_table_privilege(%s, c.oid, 'SELECT')
+        SELECT c.oid, a.attnum, has_table_privilege(%s, c.oid, %s)
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         JOIN pg_attribute a ON a.attrelid=c.oid
         WHERE c.relkind IN ('r', 'p') AND n.nspname=%s AND c.relname=%s
           AND a.attname=%s AND a.attnum > 0 AND NOT a.attisdropped
         """,
         s["grantee"],
+        s["privilege"],
         s["schema"],
         s["name"],
         s["column"],
@@ -178,27 +198,28 @@ def column_access_state(db, s):
     if target is None:
         raise Blocked("Coluna Access indisponível")
     oid, ordinal, broader = target
-    if broader:
-        raise Blocked("A role já dispõe de SELECT sobre toda a tabela")
+    if broader and not retired:
+        raise Blocked("A role já dispõe do privilégio sobre toda a tabela")
     rows = db.execute(
         """
         SELECT x.is_grantable, x.grantor=c.relowner
         FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
         CROSS JOIN LATERAL aclexplode(a.attacl) x
         WHERE c.oid=%s AND a.attnum=%s AND pg_get_userbyid(x.grantee)=%s
-          AND x.privilege_type='SELECT' ORDER BY x.grantor
+          AND x.privilege_type=%s ORDER BY x.grantor
         """,
-        (oid, ordinal, s["grantee"]),
+        (oid, ordinal, s["grantee"], s["privilege"]),
     ).fetchall()
     return (
         oid,
         rows,
         one(
             db,
-            "SELECT has_column_privilege(%s,%s::oid,%s::smallint,'SELECT')",
+            "SELECT has_column_privilege(%s,%s::oid,%s::smallint,%s)",
             s["grantee"],
             oid,
             ordinal,
+            s["privilege"],
         )[0],
     )
 
@@ -244,9 +265,9 @@ def function_access_state(db, s):
     )
 
 
-def access_state(db, s):
+def access_state(db, s, retired=False):
     if s["target"] == "column":
-        return column_access_state(db, s)
+        return column_access_state(db, s, retired)
     if s["target"] == "function":
         return function_access_state(db, s)
     grantee = s["grantee"]
@@ -500,7 +521,7 @@ class Postgres:
             if not current and retire:
                 # A revogação/expiração de algo nunca aplicado não toca em ACL externas.
                 return False, None
-            before, ok = observe(db, item, items, retired=False)
+            before, ok = observe(db, item, items, retired=retire, pre=retire)
             oid = current[0] if current else before
             if retire:
                 if before != oid:
@@ -588,7 +609,7 @@ def observe(db, item, items, retired, pre=False):
         effective = one(db, "SELECT pg_has_role(%s,%s,'USAGE')", s["member"], s["group"])[0]
         return None, row == [(False, True, False, True)] and effective
     if kind == "access":
-        oid, rows, effective = access_state(db, s)
+        oid, rows, effective = access_state(db, s, retired)
         if retired:
             sessions = (
                 s["privilege"] == "CONNECT"
@@ -617,6 +638,8 @@ def observe(db, item, items, retired, pre=False):
                     )[0]
                 )
             return oid, not rows and (pre or not (effective or sessions))
+        if s["target"] in {"table", "view", "sequence", "column"}:
+            reject_public_relation_acl(db, oid)
         return oid, rows == [(False, True)] and effective
     if kind == "default_privileges":
         rows = defaults(db, s)

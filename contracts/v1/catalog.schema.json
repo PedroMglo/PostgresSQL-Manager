@@ -404,6 +404,8 @@
               "CREATE",
               "SELECT",
               "INSERT",
+              "UPDATE",
+              "DELETE",
               "EXECUTE"
             ]
           },
