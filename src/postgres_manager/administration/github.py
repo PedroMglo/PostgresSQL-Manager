@@ -3,6 +3,8 @@
 import base64
 import json
 import re
+from http.client import IncompleteRead
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -56,20 +58,34 @@ class GitHub:
             },
             method=method,
         )
-        try:
-            with build_opener(NoRedirect()).open(req, timeout=30) as reply:
-                raw = reply.read(12_000_001)
-                if len(raw) > 12_000_000:
-                    raise GitHubError("Resposta GitHub excede o limite")
-                return json.loads(raw) if raw else None
-        except HTTPError as error:
-            if public_read:
-                raise GitHubError(
-                    f"GitHub recusou leitura do Manager público (HTTP {error.code})"
-                ) from None
-            raise GitHubError(f"GitHub respondeu HTTP {error.code}") from None
-        except (URLError, TimeoutError):
-            raise GitHubError("Falhou ligação a GitHub") from None
+        attempts = 3 if method == "GET" else 1
+        for attempt in range(attempts):
+            try:
+                with build_opener(NoRedirect()).open(req, timeout=30) as reply:
+                    raw = reply.read(12_000_001)
+                    if len(raw) > 12_000_000:
+                        raise GitHubError("Resposta GitHub excede o limite")
+                    length = reply.headers.get("Content-Length", "")
+                    if length.isdecimal() and len(raw) != int(length):
+                        raise IncompleteRead(b"")
+                    return json.loads(raw) if raw else None
+            except HTTPError as error:
+                if public_read:
+                    raise GitHubError(
+                        f"GitHub recusou leitura do Manager público (HTTP {error.code})"
+                    ) from None
+                raise GitHubError(f"GitHub respondeu HTTP {error.code}") from None
+            except (
+                ConnectionError,
+                IncompleteRead,
+                TimeoutError,
+                URLError,
+                UnicodeDecodeError,
+                json.JSONDecodeError,
+            ):
+                if attempt + 1 == attempts:
+                    raise GitHubError("Falhou a leitura da resposta do GitHub") from None
+                sleep(attempt + 1)
 
     def get(self, path):
         return self.send("GET", path)
