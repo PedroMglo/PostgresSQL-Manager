@@ -388,7 +388,14 @@
             "$ref": "control-plane-common.schema.json#/$defs/id"
           },
           "table": {
-            "$ref": "control-plane-common.schema.json#/$defs/identifier"
+            "anyOf": [
+              {
+                "$ref": "control-plane-common.schema.json#/$defs/identifier"
+              },
+              {
+                "const": "_dlt_loads"
+              }
+            ]
           },
           "view": {
             "$ref": "control-plane-common.schema.json#/$defs/identifier"
