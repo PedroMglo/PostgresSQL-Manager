@@ -36,7 +36,9 @@ class ProvisioningPreflight(unittest.TestCase):
                 patch("scripts.pgmanager.github.build_opener") as open_api,
             ):
                 connection = open_api.return_value.open
-                connection.return_value.__enter__.return_value.read.return_value = b"{}"
+                reply = connection.return_value.__enter__.return_value
+                reply.headers = {"Content-Length": "2"}
+                reply.read.return_value = b"{}"
                 client = api_client()
                 public = f"repos/{PUBLIC_MANAGER}"
                 cases = (
