@@ -691,7 +691,17 @@ class Postgres:
                     raise Drift("PRE revogação: o objeto original foi substituído")
                 guard()
                 mutate(db, item, retire=True)
-                _, removed = observe(db, item, items, retired=True)
+                reference_observer = None
+                if kind_is_connect(item):
+                    reference_observer = connections.get(item["spec"]["database"])
+                observer_pid = (
+                    reference_observer.info.backend_pid
+                    if reference_observer is not None and reference_observer is not db
+                    else None
+                )
+                _, removed = observe(
+                    db, item, items, retired=True, reference_observer_pid=observer_pid
+                )
                 db.execute("UPDATE manager_internal.effects SET retired=true WHERE sha=%s", (sha,))
                 if not removed:
                     failure = "POST revogação: persiste outro caminho de acesso ou sessão"
@@ -736,7 +746,15 @@ class Postgres:
         return (not current or (retire and not current[1])), oid
 
 
-def observe(db, item, items, retired, pre=False):
+def kind_is_connect(item):
+    return (
+        item["kind"] == "access"
+        and item["spec"]["target"] == "database"
+        and item["spec"]["privilege"] == "CONNECT"
+    )
+
+
+def observe(db, item, items, retired, pre=False, *, reference_observer_pid=None):
     s = item["spec"]
     kind = item["kind"]
     if kind == "role":
@@ -804,9 +822,12 @@ def observe(db, item, items, retired, pre=False):
                         """
                     SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=%s
                         AND backend_type='client backend'
-                        AND usesysid IS NOT NULL AND pg_has_role(usesysid,%s,'USAGE'))
+                        AND usesysid IS NOT NULL
+                        AND pid IS DISTINCT FROM %s::integer
+                        AND pg_has_role(usesysid,%s,'USAGE'))
                 """,
                         s["database"],
+                        reference_observer_pid,
                         s["grantee"],
                     )[0]
                 )

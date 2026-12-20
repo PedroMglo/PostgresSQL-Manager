@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock, Mock, patch
 
 from scripts.pgmanager.contracts import Invalid, digest, validate
-from scripts.pgmanager.postgres import Blocked, Postgres
+from scripts.pgmanager.postgres import Blocked, Postgres, observe
 from scripts.pgmanager.receipts import payload
 from scripts.pgmanager.reconcile import reconcile, reconcile_and_report
 from test_reference_contracts import reference_catalog
@@ -294,3 +294,50 @@ class ReferenceRuntimeTests(TestCase):
         self.assertIn("source view locked", events)
         self.assertLess(events.index("control commit"), events.index("source RO commit"))
         self.assertLess(events.index("source RO commit"), events.index("source connection end"))
+
+    def test_connect_retirement_ignores_only_held_reference_observer_pid(self):
+        item = next(
+            v
+            for v in self.items.values()
+            if v["kind"] == "access" and v["spec"]["privilege"] == "CONNECT"
+        )
+        for literal_reader_session, other_session, expected in (
+            (False, False, True),  # only our held reference observer remains
+            (True, False, False),  # a real reader must still block
+            (False, True, False),  # another admin, even with same app name, must block
+        ):
+            captured = []
+
+            def one(db, query, *params):
+                captured.append((query, params))
+                if "usename=%s" in query:
+                    return (literal_reader_session,)
+                self.assertIn("pid IS DISTINCT FROM %s::integer", query)
+                self.assertNotIn("application_name", query)
+                self.assertNotIn("rolsuper", query)
+                self.assertEqual(params, ("source_data", 12345, item["spec"]["grantee"]))
+                return (other_session,)
+
+            with (
+                self.subTest(real_reader=literal_reader_session, other=other_session),
+                patch("scripts.pgmanager.postgres.access_state", return_value=(400, [], False)),
+                patch("scripts.pgmanager.postgres.one", side_effect=one),
+            ):
+                self.assertEqual(
+                    observe(Mock(), item, self.items, retired=True, reference_observer_pid=12345),
+                    (400, expected),
+                )
+            self.assertTrue(captured)
+
+    def test_no_observer_pid_never_filters_another_session(self):
+        item = next(
+            v
+            for v in self.items.values()
+            if v["kind"] == "access" and v["spec"]["privilege"] == "CONNECT"
+        )
+        with (
+            patch("scripts.pgmanager.postgres.access_state", return_value=(400, [], False)),
+            patch("scripts.pgmanager.postgres.one", side_effect=[(False,), (True,)]) as one,
+        ):
+            self.assertEqual(observe(Mock(), item, self.items, retired=True), (400, False))
+        self.assertIsNone(one.call_args.args[-2])

@@ -66,8 +66,13 @@ Reference receipts explicitly carry `operation: reference` and the reference
 metadata digest. They represent an observation, not a created/adopted resource.
 The reference expiry propagates to dependent access proofs; the existing signed
 CONNECT verification and two-hour freshness limit remain unchanged. Expiry cuts
-dependent managed grants through the existing withdrawal path. It neither drops
-the LOGIN nor mutates the referenced parent. A stale reference may be physically
+dependent managed grants through the existing withdrawal path. The CONNECT
+withdrawal POST excludes only the backend PID of the source read-only observer
+connection that this execution still holds open. Literal reader sessions and
+all other sessions remain blockers, including a different administrator using
+the same application name. No request option, user-name filter or application
+filter enables that exclusion. Expiry neither drops the LOGIN nor mutates the
+referenced parent. A stale reference may be physically
 rechecked only to remove a previously managed grant, not to admit new access.
 
 ## Source-owner decisions remain separate
