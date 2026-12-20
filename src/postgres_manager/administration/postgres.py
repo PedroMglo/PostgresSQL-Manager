@@ -1,11 +1,13 @@
 """DDL/DCL estrutural e verificação via catálogos nativos PostgreSQL 18."""
 
 import uuid
+from contextlib import ExitStack, contextmanager, nullcontext
 
 import psycopg
 from psycopg import sql
 
 from .contracts import adoption_fingerprint, resource_key
+from .references import check_reference_audience, observe_reference
 
 INTERNAL = "manager_internal"
 LOCK = 317420261101
@@ -326,9 +328,17 @@ def defaults(db, s):
 
 class Postgres:
     def __init__(
-        self, dsn, expected_system_identifier, maintenance_db="postgres", *, expected_role=None
+        self,
+        dsn,
+        expected_system_identifier,
+        maintenance_db="postgres",
+        *,
+        expected_role=None,
+        initialize_control=True,
     ):
         self.dsn = dsn
+        self.maintenance_db = maintenance_db
+        self._control_initialized = False
         self.control = self.connect(maintenance_db)
         try:
             actual, version, role, admin = one(
@@ -350,7 +360,8 @@ class Postgres:
             self.system_identifier = actual
             if not one(self.control, "SELECT pg_try_advisory_lock(%s)", LOCK)[0]:
                 raise Blocked("Outra reconciliação possui o lock PostgreSQL")
-            self.initialize(self.control, stages=True)
+            if initialize_control:
+                self._ensure_control()
         except BaseException:
             self.control.close()
             raise
@@ -358,20 +369,24 @@ class Postgres:
     def close(self):
         self.control.close()
 
-    def connect(self, name):
+    def connect(self, name, *, readonly=False):
+        options = "-c search_path=pg_catalog -c statement_timeout=30000 -c lock_timeout=4000"
+        if readonly:
+            options += " -c default_transaction_read_only=on"
         return psycopg.connect(
             self.dsn,
             dbname=name,
             autocommit=True,
             connect_timeout=10,
-            options="-c search_path=pg_catalog -c statement_timeout=30000 -c lock_timeout=4000",
+            options=options,
             application_name="postgresql-manager",
         )
 
     @staticmethod
-    def initialize(db, stages=False):
+    def initialize(db, stages=False, *, create=True):
         with db.transaction():
-            db.execute("CREATE SCHEMA IF NOT EXISTS manager_internal")
+            if create:
+                db.execute("CREATE SCHEMA IF NOT EXISTS manager_internal")
             schema_safe = one(
                 db,
                 """
@@ -383,12 +398,14 @@ class Postgres:
             )
             if schema_safe != (True,):
                 raise Blocked("Schema do registo possui owner ou privilégios inesperados")
-            db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.effects
-                       (sha text PRIMARY KEY, oid oid, retired boolean NOT NULL DEFAULT false)""")
+            if create:
+                db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.effects
+                           (sha text PRIMARY KEY, oid oid, retired boolean NOT NULL DEFAULT false)""")
             objects = ["effects"]
             if stages:
-                db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.database_stages
-                           (sha text PRIMARY KEY, name name NOT NULL UNIQUE)""")
+                if create:
+                    db.execute("""CREATE TABLE IF NOT EXISTS manager_internal.database_stages
+                               (sha text PRIMARY KEY, name name NOT NULL UNIQUE)""")
                 objects.append("database_stages")
             for name in objects:
                 valid = one(
@@ -408,6 +425,132 @@ class Postgres:
                 if valid != (True,):
                     raise Blocked("Registo operacional possui definição ou ACL inesperada")
 
+    def _ensure_control(self):
+        if not getattr(self, "_control_initialized", True):
+            self.initialize(self.control, stages=True)
+            self._control_initialized = True
+
+    def reference(self, item, guard):
+        spec = item["spec"]
+        database = spec["name"] if item["kind"] == "database" else spec["database"]
+        guard()
+        with self.connect(database, readonly=True) as db:
+            with db.transaction():
+                oid = observe_reference(db, item, self.system_identifier)
+        guard()
+        return False, oid
+
+    def preflight_references(self, items, guard=lambda: None):
+        references = [item for item in items.values() if item["operation"] == "reference"]
+        if not references:
+            return
+        for item in references:
+            self.reference(item, guard)
+        guard()
+        with self.connect(self.maintenance_db, readonly=True) as control:
+            check_reference_audience(control, lambda name: self.connect(name, readonly=True), items)
+        databases = {item["spec"]["name"] for item in references if item["kind"] == "database"}
+        targets = {
+            item["spec"]["database"]
+            for item in items.values()
+            if item["operation"] != "reference"
+            and item["spec"].get("database") in databases
+            and not (item["kind"] == "access" and item["spec"].get("target") == "database")
+        }
+        for name in sorted(targets):
+            # The source owner must provision the native audit ledger separately.
+            # A reference or its grants must never bootstrap it incidentally.
+            with self.connect(name, readonly=True) as db:
+                self.initialize(db, create=False)
+        guard()
+
+    def reference_parents(self, item, items):
+        pending = list(item["depends_on"])
+        seen = set()
+        result = []
+        while pending:
+            sha = pending.pop()
+            if sha in seen:
+                continue
+            seen.add(sha)
+            parent = items[sha]
+            if parent["operation"] == "reference":
+                result.append(parent)
+            pending.extend(parent["depends_on"])
+        return result
+
+    @contextmanager
+    def reference_connections(self, db, item, items):
+        parents = self.reference_parents(item, items)
+        if not parents:
+            yield {}
+            return
+        current_database = one(db, "SELECT current_database()")[0]
+        connections = {current_database: db}
+        names = {
+            parent["spec"]["name"] if parent["kind"] == "database" else parent["spec"]["database"]
+            for parent in parents
+        }
+        with ExitStack() as stack:
+            for name in sorted(names):
+                if name in connections:
+                    continue
+                target = stack.enter_context(self.connect(name, readonly=True))
+                stack.enter_context(target.transaction())
+                connections[name] = target
+            # The caller enters its DCL transaction after this context, so
+            # source locks survive until that transaction commits or aborts.
+            yield connections
+
+    def revalidate_references(self, db, item, items, connections, *, retire=False):
+        parents = sorted(
+            self.reference_parents(item, items),
+            key=lambda parent: (
+                parent["spec"].get("database", parent["spec"].get("name")),
+                parent["spec"].get("schema", ""),
+            ),
+        )
+        for parent in parents:
+            name = (
+                parent["spec"]["name"]
+                if parent["kind"] == "database"
+                else parent["spec"]["database"]
+            )
+            target = connections[name]
+            if parent["kind"] == "schema":
+                for view in sorted(
+                    parent["spec"]["reference"]["views"], key=lambda view: view["name"]
+                ):
+                    command(
+                        target,
+                        "LOCK TABLE {} IN ACCESS SHARE MODE",
+                        ident(parent["spec"]["schema"], view["name"]),
+                    )
+            observe_reference(
+                target,
+                parent,
+                self.system_identifier,
+                require_read_only=target is not db,
+                allow_expired=retire,
+            )
+
+    def audit_reference_grant(self, db, item, items, connections, *, pending_roles=frozenset()):
+        if not self.reference_parents(item, items):
+            return
+        current_database = one(db, "SELECT current_database()")[0]
+
+        def connect(name):
+            # Include our uncommitted DCL in the target database's POST check.
+            if name == current_database:
+                return nullcontext(db)
+            if name in connections:
+                return nullcontext(connections[name])
+            return self.connect(name, readonly=True)
+
+        check_reference_audience(
+            db, connect, items, require_read_only=False, pending_roles=pending_roles
+        )
+
     def apply(
         self,
         sha,
@@ -421,8 +564,22 @@ class Postgres:
     ):
         kind = item["kind"]
         s = item["spec"]
+        if item["operation"] == "reference":
+            if adoption is not None or allow_adoption:
+                raise Blocked("Uma referência não pode adotar ou gerir o objeto existente")
+            if retire:
+                # Only the observation expires; no object or ACL is owned here.
+                return False, None
+            return self.reference(item, guard)
+        if not retire:
+            self.preflight_references(items, guard)
+        if adoption is not None and self.reference_parents(item, items):
+            raise Blocked("Recursos apoiados em referências não podem ser adotados")
+        self._ensure_control()
         for dep in item["depends_on"]:
             value = items[dep]
+            if value["operation"] == "reference":
+                continue
             if value["kind"] not in ("database", "role"):
                 continue
             name = value["spec"]["name"]
@@ -446,7 +603,10 @@ class Postgres:
                 != self.system_identifier
             ):
                 raise Blocked("A ligação para a base resolveu outra instância")
-            self.initialize(db)
+            referenced = any(
+                parent["kind"] == "database" for parent in self.reference_parents(item, items)
+            )
+            self.initialize(db, create=not referenced)
             return self.transaction(db, sha, item, items, retire, guard, adoption, allow_adoption)
 
     def database(self, sha, s, guard, adoption, allow_adoption):
@@ -516,7 +676,10 @@ class Postgres:
 
     def transaction(self, db, sha, item, items, retire, guard, adoption, allow_adoption):
         failure = None
-        with db.transaction():
+        with self.reference_connections(db, item, items) as connections, db.transaction():
+            self.revalidate_references(db, item, items, connections, retire=retire)
+            if not retire:
+                self.audit_reference_grant(db, item, items, connections)
             current = one(db, "SELECT oid,retired FROM manager_internal.effects WHERE sha=%s", sha)
             if not current and retire:
                 # A revogação/expiração de algo nunca aplicado não toca em ACL externas.
@@ -557,6 +720,16 @@ class Postgres:
                     raise Drift("POST após DDL/DCL falhou")
                 db.execute(
                     "INSERT INTO manager_internal.effects (sha,oid) VALUES (%s,%s)", (sha, oid)
+                )
+            self.revalidate_references(db, item, items, connections, retire=retire)
+            if not retire:
+                pending_roles = (
+                    {item["spec"]["name"]}
+                    if item["kind"] == "role" and not current and before is None
+                    else frozenset()
+                )
+                self.audit_reference_grant(
+                    db, item, items, connections, pending_roles=pending_roles
                 )
         if failure:
             raise Drift(failure)

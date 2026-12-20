@@ -70,6 +70,13 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+def reference_system_identifier_sha256(value):
+    """Hash the decimal PostgreSQL identity's UTF-8 bytes, not its JSON encoding."""
+    if not isinstance(value, str) or re.fullmatch(r"[0-9]{1,20}", value) is None:
+        raise Invalid("Identidade física de referência exige string decimal PostgreSQL")
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
 def adoption_fingerprint(system_identifier, sha, oid):
     return digest(
         {
@@ -159,6 +166,17 @@ def request(value, *, policy=None):
         raise Invalid("Colunas duplicadas")
     if kind == "membership" and spec["member"] == spec["group"]:
         raise Invalid("Membership reflexivo")
+    if value["operation"] == "reference":
+        if scope is None:
+            raise Invalid("Referência exige âmbito físico protegido")
+        ref = spec["reference"]
+        views = ref.get("views", [])
+        if len({v["name"] for v in views}) != len(views) or any(
+            len({c["name"] for c in v["columns"]}) != len(v["columns"]) for v in views
+        ):
+            raise Invalid("Referência com vistas ou colunas repetidas")
+        if any(view["options"] != sorted(view["options"]) for view in views):
+            raise Invalid("Opções da vista referida exigem ordem canónica")
     if kind == "schema" and "owner" in spec and spec["purpose"] != "consumer":
         raise Invalid("Owner delegado requer schema consumer")
     if kind == "migration" and not spec["column"]["nullable"]:
@@ -247,6 +265,80 @@ def expires(item, now):
     return bool(item.get("expires_at") and datetime.fromisoformat(item["expires_at"]) <= now)
 
 
+def reference_graph(items, by_key):
+    """References authorize observation and a closed read-only grant surface."""
+    refs = {sha: item for sha, item in items.items() if item["operation"] == "reference"}
+    databases = {i["spec"]["name"]: sha for sha, i in refs.items() if i["kind"] == "database"}
+    for sha, item in refs.items():
+        spec = item["spec"]
+        expected = set()
+        if item["kind"] == "schema":
+            parent = databases.get(spec["database"])
+            if parent is None or (
+                items[parent]["spec"]["reference"]["system_identifier_sha256"]
+                != spec["reference"]["system_identifier_sha256"]
+            ):
+                raise Invalid("Schema referido exige a mesma base e instância referida")
+            expected.add(parent)
+        if set(item["depends_on"]) != expected:
+            raise Invalid("Referência não cria nem adota owners ou dependências adicionais")
+    readers = {
+        item["spec"]["grantee"]
+        for item in items.values()
+        if item["kind"] == "access" and item["spec"]["database"] in databases
+    }
+    for item in items.values():
+        if item["operation"] == "reference":
+            continue
+        spec = item["spec"]
+        project_references = {sha for sha, ref in refs.items() if ref["project"] == item["project"]}
+        if item["kind"] == "role" and spec["login"] and project_references:
+            limit = spec.get("connection_limit")
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+                raise Invalid("Reader referido exige connection_limit finito explícito")
+            if set(item["depends_on"]) != project_references:
+                raise Invalid("LOGIN referido exige todas as referências físicas antes da criação")
+            continue
+        if item["kind"] == "membership" and {spec["group"], spec["member"]} & readers:
+            raise Invalid("Reader referido não admite memberships")
+        if item["kind"] == "default_privileges" and spec["grantee"] in readers:
+            raise Invalid("Reader referido não admite default privileges")
+        if (
+            item["kind"] == "access"
+            and spec["grantee"] in readers
+            and spec["database"] not in databases
+        ):
+            raise Invalid("Reader referido não admite acesso a outra base gerida")
+        physical_db = spec.get("database", spec.get("name") if item["kind"] == "database" else None)
+        if physical_db not in databases and not (set(item["depends_on"]) & refs.keys()):
+            continue
+        if item["kind"] != "access" or item["operation"] != "grant":
+            raise Invalid("Pais referidos só permitem grants de leitura explícitos")
+        role_sha = by_key.get(("role", spec["grantee"]))
+        if role_sha is None or not items[role_sha]["spec"]["login"]:
+            raise Invalid("Reader requer role LOGIN gerida no mesmo projeto")
+        limit = items[role_sha]["spec"].get("connection_limit")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise Invalid("Reader referido exige connection_limit finito explícito")
+        if spec["target"] == "database" and spec["privilege"] == "CONNECT":
+            if physical_db not in databases:
+                raise Invalid("CONNECT fora da base referida")
+            continue
+        schema_sha = by_key.get(("schema", physical_db, spec.get("schema")))
+        if schema_sha not in refs:
+            raise Invalid("Grant requer schema referido")
+        if spec["target"] == "schema" and spec["privilege"] == "USAGE":
+            continue
+        if (
+            spec["target"] == "view"
+            and spec["privilege"] == "SELECT"
+            and spec["name"]
+            in {view["name"] for view in refs[schema_sha]["spec"]["reference"]["views"]}
+        ):
+            continue
+        raise Invalid("Privilégio ou objeto fora da allowlist read-only da referência")
+
+
 def plan(items, *, policy=None):
     by_key = {}
     by_id = set()
@@ -266,6 +358,7 @@ def plan(items, *, policy=None):
         by_key[key] = sha
         by_id.add(identity)
 
+    reference_graph(items, by_key)
     dependencies = {}
     for sha, item in items.items():
         s = item["spec"]
@@ -293,7 +386,11 @@ def plan(items, *, policy=None):
         if any(items[d]["kind"] in DEDICATED for d in deps):
             raise Invalid("Dependência de operação dedicada incompatível")
         if "schema" in s and kind not in DEDICATED | {"schema"}:
-            purpose = items[by_key["schema", s["database"], s["schema"]]]["spec"]["purpose"]
+            parent_schema = items[by_key["schema", s["database"], s["schema"]]]
+            if parent_schema["operation"] == "reference":
+                dependencies[sha] = deps
+                continue
+            purpose = parent_schema["spec"]["purpose"]
             if kind in ("table", "index", "migration") and purpose != "managed":
                 raise Invalid("DDL administrativo confinado a schemas managed")
             if kind == "extension" and purpose != "extension":

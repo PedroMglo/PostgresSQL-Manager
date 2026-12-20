@@ -1,6 +1,6 @@
 """Validação de referências e limites de autoridade do catálogo."""
 
-from scripts.pgmanager.contracts import validate
+from scripts.pgmanager.contracts import reference_system_identifier_sha256, validate
 
 KINDS = {
     "role": "roles",
@@ -96,6 +96,47 @@ class Catalog:
                         raise ValueError(
                             "FK requer colunas correspondentes e schemas consumer na mesma base"
                         )
+                if entry.get("classification") == "reference":
+                    if collection not in {"databases", "schemas"}:
+                        raise ValueError("Referência fora dos pais admitidos")
+                    owner = self.get("roles", entry["owner"])
+                    if (
+                        owner["classification"] != "external"
+                        or owner["name"] != entry["reference"]["owner"]
+                        or entry["reference"]["system_identifier_sha256"]
+                        != reference_system_identifier_sha256(instance["system_identifier"])
+                    ):
+                        raise ValueError("Referência diverge da identidade física ou owner externo")
+                if (
+                    "database" in entry
+                    and self.get("databases", entry["database"])["classification"] == "reference"
+                    and entry.get("classification") == "manager"
+                ):
+                    if collection != "grants":
+                        raise ValueError("Pais referidos não permitem recursos geridos graváveis")
+                    reader = self.get("roles", entry["role"])
+                    if reader["classification"] != "manager" or not reader["login"]:
+                        raise ValueError("Reader referido exige role LOGIN gerida")
+                    if "schema" not in entry:
+                        allowed_reference = entry["privilege"] == "CONNECT"
+                    else:
+                        parent = self.get("schemas", entry["schema"])
+                        allowed_reference = parent["classification"] == "reference" and (
+                            (
+                                entry["privilege"] == "USAGE"
+                                and not any(
+                                    k in entry for k in ("view", "table", "column", "function")
+                                )
+                            )
+                            or (
+                                entry["privilege"] == "SELECT"
+                                and "view" in entry
+                                and entry["view"]
+                                in {v["name"] for v in parent["reference"]["views"]}
+                            )
+                        )
+                    if not allowed_reference:
+                        raise ValueError("Grant fora da allowlist read-only dos pais referidos")
                 if collection == "grants":
                     if any(field in entry for field in ("table", "view", "function")):
                         schema = self.get("schemas", entry["schema"])

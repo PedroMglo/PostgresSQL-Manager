@@ -45,6 +45,21 @@ def reconcile(
         if not target and any(states[dep]["status"] != "VERIFIED" for dep in item["depends_on"]):
             states[sha] = {"status": "BLOCKED", "pre": "DEPENDENCIES", "post": "SKIPPED"}
             continue
+        if (
+            target
+            and item["kind"] == "role"
+            and any(items[dep]["operation"] == "reference" for dep in item["depends_on"])
+        ):
+            # A reference's expiry retires dependent access, never the LOGIN
+            # identity. Dropping or altering that identity is a separate act.
+            states[sha] = {
+                "status": target,
+                "pre": "CHECKED",
+                "post": "NO_EFFECT",
+                "changed": False,
+                "oid": None,
+            }
+            continue
         try:
             guard()
             changed, oid = postgres.apply(
@@ -76,6 +91,22 @@ def reconcile(
                 "post": "FAILED",
                 "sqlstate": error.sqlstate,
             }
+    if any(item["operation"] == "reference" for item in items.values()) and any(
+        states[sha]["status"] == "VERIFIED" and item["operation"] != "reference"
+        for sha, item in items.items()
+    ):
+        try:
+            # A final observation precedes receipt generation. It does not
+            # substitute for the per-grant checks in the DCL transaction.
+            postgres.preflight_references(items, guard)
+        except (Blocked, Drift):
+            for sha, state in states.items():
+                if state["status"] == "VERIFIED":
+                    states[sha] = {
+                        "status": "BLOCKED",
+                        "pre": "CHECKED",
+                        "post": "REFERENCE_POST",
+                    }
     return states
 
 
@@ -90,6 +121,10 @@ def reconcile_and_report(
     expected_role=None,
     allow_adoption=False,
 ):
+    # Validate the complete physical dependency graph before opening a database
+    # or bootstrapping its control ledger, including a partial ROLE-only batch.
+    items = {sha: grant["request"] for sha, grant in approvals.items()}
+    plan(items, policy=policy)
     key = Path(os.environ["PGMANAGER_RECEIPT_KEY_FILE"])
     run = os.environ["GITHUB_RUN_ID"]
     if not key.is_file() or key.stat().st_mode & 0o077:
@@ -106,7 +141,11 @@ def reconcile_and_report(
         raise Blocked("A ligação operacional exige socket Unix explícito ou TLS verify-full")
 
     guard()
-    postgres = Postgres(dsn, os.environ["PGMANAGER_SYSTEM_IDENTIFIER"], expected_role=expected_role)
+    has_references = any(item["operation"] == "reference" for item in items.values())
+    options = {"expected_role": expected_role}
+    if has_references:
+        options["initialize_control"] = False
+    postgres = Postgres(dsn, os.environ["PGMANAGER_SYSTEM_IDENTIFIER"], **options)
     try:
         states = reconcile(
             postgres, approvals, withdrawals, guard, allow_adoption=allow_adoption, policy=policy

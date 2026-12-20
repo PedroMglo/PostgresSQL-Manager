@@ -165,6 +165,12 @@
             "backup",
             "restore-test"
           ]
+        },
+        "operation": {
+          "const": "reference"
+        },
+        "reference_sha256": {
+          "$ref": "common.schema.json#/$defs/digest"
         }
       },
       "if": {
@@ -184,7 +190,41 @@
           "binding",
           "plan_dir"
         ]
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "operation"
+            ]
+          },
+          "then": {
+            "required": [
+              "reference_sha256"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "database",
+                  "schema"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reference_sha256"
+            ]
+          },
+          "then": {
+            "required": [
+              "operation"
+            ]
+          }
+        }
+      ]
     },
     "run": {
       "type": "string",
@@ -196,5 +236,23 @@
     "scope": {
       "$ref": "control-plane-common.schema.json#/$defs/instance_scope"
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "resource": {
+            "required": [
+              "operation"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "expires_at"
+        ]
+      }
+    }
+  ]
 }
