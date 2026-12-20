@@ -1,6 +1,6 @@
 """Compile desired infrastructure to the existing protected request format."""
 
-from scripts.pgmanager.contracts import digest, plan
+from scripts.pgmanager.contracts import digest, plan, reference_system_identifier_sha256
 
 from . import KINDS
 
@@ -18,7 +18,8 @@ def catalog_scope(catalog, project_id, instance_id):
             for item in catalog.items[collection].values()
             if item["project"] == project_id
             and item["instance"] == instance_id
-            and item["classification"] == "manager"
+            and item["classification"]
+            in ({"manager", "reference"} if collection == "databases" else {"manager"})
         )
     return scope
 
@@ -99,32 +100,50 @@ def compile_project(catalog, project_id, instance_id):
         raise ValueError("Projeto sem contrato de provisionamento para a instância")
     items = {}
     identities = {}
-    for kind, collection in KINDS.items():
-        for entry in catalog.items[collection].values():
-            if (
-                entry["project"] != project_id
-                or entry["instance"] != instance_id
-                or entry["classification"] == "external"
-            ):
-                continue
-            request_kind = "access" if kind == "grant" else kind
+    entries = [
+        (kind, entry)
+        for kind, collection in KINDS.items()
+        for entry in catalog.items[collection].values()
+        if entry["project"] == project_id
+        and entry["instance"] == instance_id
+        and entry["classification"] != "external"
+    ]
+    references = [
+        (kind, entry) for kind, entry in entries if entry["classification"] == "reference"
+    ]
+    reference_keys = {(kind, entry["id"]) for kind, entry in references}
+    # Parents must be observed before any new LOGIN can inherit even PUBLIC rights.
+    ordered_entries = references + [
+        (kind, entry) for kind, entry in entries if entry["classification"] != "reference"
+    ]
+    for kind, entry in ordered_entries:
+        request_kind = "access" if kind == "grant" else kind
+        if entry["classification"] == "reference":
+            spec, dependencies = build_reference_spec(catalog, kind, entry, instance)
+        else:
             spec, dependencies = build_spec(catalog, kind, entry)
-            if not dependencies <= identities.keys():
-                raise ValueError("Provisionamento depende de recurso externo ou ausente")
-            request = {
-                "version": 1,
-                "kind": request_kind,
-                "id": entry["id"].replace("-", "_"),
-                "project": project["request_project"],
-                "operation": "grant"
-                if kind in {"grant", "membership", "default_privileges"}
-                else "create",
-                "depends_on": sorted(identities[key] for key in dependencies),
-                "spec": spec,
-            }
-            sha = digest(request)
-            identities[kind, entry["id"]] = sha
-            items[sha] = request
+        if kind == "role" and spec["login"]:
+            dependencies |= reference_keys
+        if not dependencies <= identities.keys():
+            raise ValueError("Provisionamento depende de recurso externo ou ausente")
+        request = {
+            "version": 1,
+            "kind": request_kind,
+            "id": entry["id"].replace("-", "_"),
+            "project": project["request_project"],
+            "operation": "reference"
+            if entry["classification"] == "reference"
+            else "grant"
+            if kind in {"grant", "membership", "default_privileges"}
+            else "create",
+            "depends_on": sorted(identities[key] for key in dependencies),
+            "spec": spec,
+        }
+        if entry["classification"] == "reference":
+            request["expires_at"] = entry["expires_at"]
+        sha = digest(request)
+        identities[kind, entry["id"]] = sha
+        items[sha] = request
     scope = catalog_scope(catalog, project_id, instance_id)
     policy = {"projects": {project["request_project"]: {"catalog_scope": scope}}}
     return {sha: items[sha] for sha in plan(items, policy=policy)}, identities
@@ -203,3 +222,25 @@ def build_spec(catalog, kind, entry):
                 object_type=entry["object_type"],
             )
     return spec, deps
+
+
+def build_reference_spec(catalog, kind, entry, instance):
+    if kind not in {"database", "schema"}:
+        raise ValueError("Apenas bases e schemas podem ser referências")
+    reference = entry["reference"]
+    owner = catalog.get("roles", entry["owner"])
+    if (
+        reference["system_identifier_sha256"]
+        != reference_system_identifier_sha256(instance["system_identifier"])
+        or owner["classification"] != "external"
+        or reference["owner"] != owner["name"]
+    ):
+        raise ValueError("Referência diverge da instância ou owner externo observado")
+    if kind == "database":
+        return {"name": entry["name"], "reference": reference}, set()
+    database = catalog.get("databases", entry["database"])
+    if database["classification"] != "reference":
+        raise ValueError("Schema referido exige base referida")
+    return {"database": database["name"], "schema": entry["name"], "reference": reference}, {
+        ("database", entry["database"])
+    }

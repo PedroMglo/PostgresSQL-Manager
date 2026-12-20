@@ -158,15 +158,74 @@
           "classification": {
             "enum": [
               "manager",
-              "external"
+              "external",
+              "reference"
             ]
           },
           "connection_limit": {
             "type": "integer",
             "minimum": 1,
             "maximum": 500
+          },
+          "reference": {
+            "$ref": "reference-observation.schema.json#/$defs/database"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "(?:Z|[+-][0-9]{2}:[0-9]{2})$"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "classification": {
+                  "const": "reference"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "reference",
+                "expires_at"
+              ],
+              "not": {
+                "required": [
+                  "connection_limit"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "classification": {
+                  "enum": [
+                    "manager",
+                    "external"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "reference"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "expires_at"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
       }
     },
     "schemas": {
@@ -216,7 +275,8 @@
           "classification": {
             "enum": [
               "manager",
-              "external"
+              "external",
+              "reference"
             ]
           },
           "purpose": {
@@ -225,8 +285,69 @@
               "consumer",
               "extension"
             ]
+          },
+          "reference": {
+            "$ref": "reference-observation.schema.json#/$defs/schema"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "(?:Z|[+-][0-9]{2}:[0-9]{2})$"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "classification": {
+                  "const": "reference"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "reference",
+                "expires_at"
+              ],
+              "properties": {
+                "object_manager": {
+                  "const": "external"
+                },
+                "purpose": {
+                  "const": "consumer"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "classification": {
+                  "enum": [
+                    "manager",
+                    "external"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "reference"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "expires_at"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
       }
     },
     "extensions": {

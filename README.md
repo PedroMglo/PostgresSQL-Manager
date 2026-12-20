@@ -79,3 +79,5 @@ Consulte [a pré-validação PKI e o procedimento de execução](docs/SEALED-APP
 O [desenho do Control Plane](docs/CONTROL-PLANE.md) descreve a fronteira com o
 Airflow e os pontos de entrada compatíveis. O
 [catálogo privado](catalog/README.md) permite validar e comparar instâncias DEV/PRD.
+
+Read-only references for existing parents: [contract and operational boundaries](docs/READ-ONLY-REFERENCES.md).

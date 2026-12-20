@@ -102,6 +102,10 @@ def payload(sha, grant, state, policy, revision, run, now, *, system_identifier=
         for key in ("database", "schema", "name", "target", "grantee", "privilege")
         if key in spec
     }
+    if item["operation"] == "reference":
+        if "adoption_commit" in grant:
+            raise Invalid("Uma observação de referência não é uma adoção")
+        identity.update(operation="reference", reference_sha256=digest(spec["reference"]))
     value = {
         "version": 1,
         "project": item["project"],

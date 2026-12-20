@@ -2,9 +2,10 @@
 
 from psycopg.rows import tuple_row
 from scripts.pgmanager.contracts import digest
-from scripts.pgmanager.postgres import Blocked, access_state, defaults, foreign_key_state
+from scripts.pgmanager.postgres import Blocked, Drift, access_state, defaults, foreign_key_state
 
 from ..adapters.postgres import confirm_instance, connection, secure_transport
+from ..administration.references import observe_reference
 from . import KINDS
 from .provisioning import build_spec, compile_project
 
@@ -50,6 +51,24 @@ def collect(catalog, instance_id, service, *, require_secure=False):
                 """):
             memberships.setdefault((row["role"], row["member"]), []).append(row)
     observed = {kind: {} for kind in KINDS}
+    reference_requests = {}
+    for project in catalog.items["projects"].values():
+        if project["environment"] != instance["environment"] or "request_project" not in project:
+            continue
+        if not any(
+            entry["project"] == project["id"]
+            and entry["instance"] == instance_id
+            and entry["classification"] == "reference"
+            for collection in ("databases", "schemas")
+            for entry in catalog.items[collection].values()
+        ):
+            continue
+        requests, identities = compile_project(catalog, project["id"], instance_id)
+        for (kind, key), sha in identities.items():
+            if requests[sha]["operation"] == "reference":
+                reference_requests[kind, key] = requests[sha]
+    if reference_requests:
+        observed["references"] = {}
     for entry in catalog.items["roles"].values():
         if entry["instance"] == instance_id:
             observed["role"][entry["id"]] = roles.get(entry["name"])
@@ -75,15 +94,40 @@ def collect(catalog, instance_id, service, *, require_secure=False):
         for kind, entries in group.items():
             observed[kind].update({item["id"]: None for item in entries})
         created = effects.get(("database", entry["id"]))
+        referred = entry["classification"] == "reference"
         owned = found is not None and (
-            not catalog.new_only or created == {"oid": found["oid"], "retired": False}
+            referred or not catalog.new_only or created == {"oid": found["oid"], "retired": False}
         )
-        if owned and found["datallowconn"] and any(group.values()):
+        if owned and found["datallowconn"] and (referred or any(group.values())):
             with connection(service, name) as db:
                 if require_secure and not secure_transport(db):
                     raise ValueError("A observação exige socket explícito ou TLS verify-full")
                 confirm_instance(db, instance, name)
+                if referred:
+                    with db.cursor(row_factory=tuple_row) as cursor:
+                        try:
+                            observe_reference(
+                                cursor,
+                                reference_requests["database", entry["id"]],
+                                instance["system_identifier"],
+                            )
+                        except (Blocked, Drift):
+                            observed["references"][f"database/{entry['id']}"] = False
+                            continue
+                    observed["references"][f"database/{entry['id']}"] = True
                 collect_database(catalog, db, group, observed, roles)
+                for schema in group["schema"]:
+                    request = reference_requests.get(("schema", schema["id"]))
+                    if request is None:
+                        continue
+                    with db.cursor(row_factory=tuple_row) as cursor:
+                        try:
+                            observe_reference(cursor, request, instance["system_identifier"])
+                        except (Blocked, Drift):
+                            valid = False
+                        else:
+                            valid = True
+                    observed["references"][f"schema/{schema['id']}"] = valid
                 if name in targets:
                     effects.update(read_effects(db, targets[name]))
     if catalog.new_only:
@@ -104,6 +148,8 @@ def journal_targets(catalog, instance):
             continue
         requests, identities = compile_project(catalog, project["id"], instance["id"])
         for (kind, key), sha in identities.items():
+            if requests[sha]["operation"] == "reference":
+                continue
             spec = requests[sha]["spec"]
             database = spec.get("database")
             if kind == "grant" and spec["target"] == "database":
@@ -282,6 +328,13 @@ def plan(catalog, instance_id, observed, applied):
             previous = applied.get(identity)
             if entry["classification"] == "external":
                 status = "external"
+            elif entry["classification"] == "reference":
+                if actual is None:
+                    status = "reference_missing"
+                elif observed.get("references", {}).get(f"{kind}/{key}") is True:
+                    status = "reference_verified"
+                else:
+                    status = "reference_drift"
             elif catalog.new_only:
                 native = observed.get("provisioned", {}).get(f"{kind}/{key}")
                 if native is None:
