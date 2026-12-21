@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.postgresql-manager.dev/v1/federation-catalog.schema.json",
+  "$defs": {
+    "id": {"$ref": "control-plane-common.schema.json#/$defs/id"},
+    "name": {"$ref": "common.schema.json#/$defs/name"},
+    "reference": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,79}(?![\\s\\S])"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id", "server", "database", "origin_database", "origin_reader", "mapping_role",
+        "endpoint_ref", "credential_ref", "ca_ref"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "server": {"$ref": "#/$defs/name"},
+        "database": {"$ref": "#/$defs/id"},
+        "origin_database": {"$ref": "#/$defs/id"},
+        "origin_reader": {"$ref": "#/$defs/id"},
+        "mapping_role": {"$ref": "#/$defs/id"},
+        "endpoint_ref": {"$ref": "#/$defs/reference"},
+        "credential_ref": {"$ref": "#/$defs/reference"},
+        "ca_ref": {"$ref": "#/$defs/reference"},
+        "energy_feed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stream", "release_owner", "layout_sha256"],
+          "properties": {
+            "stream": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\\s\\S])"
+            },
+            "release_owner": {"$ref": "#/$defs/id"},
+            "layout_sha256": {"$ref": "common.schema.json#/$defs/digest"}
+          }
+        },
+        "client_tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["certificate_ref", "issuer_ref"],
+          "properties": {
+            "certificate_ref": {"$ref": "#/$defs/reference"},
+            "issuer_ref": {"$ref": "#/$defs/reference"}
+          }
+        }
+      }
+    },
+    "column": {
+      "oneOf": [
+        {"$ref": "common.schema.json#/$defs/column"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "type", "nullable"],
+          "properties": {
+            "name": {"$ref": "#/$defs/name"},
+            "type": {"const": "tstzrange"},
+            "nullable": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "interface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id", "source", "origin_schema", "origin_relation", "schema", "relation",
+        "data_product", "interface_version", "contract_sha256", "columns", "expires_at"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "source": {"$ref": "#/$defs/id"},
+        "origin_schema": {"$ref": "#/$defs/id"},
+        "origin_relation": {"$ref": "#/$defs/name"},
+        "schema": {"$ref": "#/$defs/id"},
+        "relation": {"$ref": "#/$defs/name"},
+        "data_product": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*\\.[a-z][a-z0-9-]*(?![\\s\\S])",
+          "maxLength": 120
+        },
+        "interface_version": {
+          "oneOf": [
+            {"type": "integer", "minimum": 1},
+            {"type": "string", "maxLength": 40, "pattern": "^[1-9][0-9]*\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?![\\s\\S])"}
+          ]
+        },
+        "contract_sha256": {"$ref": "common.schema.json#/$defs/digest"},
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {"$ref": "#/$defs/column"}
+        },
+        "origin_only_columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {"$ref": "#/$defs/column"}
+        },
+        "publication": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema", "relation", "readers"],
+          "properties": {
+            "schema": {"$ref": "#/$defs/id"},
+            "relation": {"$ref": "#/$defs/name"},
+            "readers": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 128,
+              "uniqueItems": true,
+              "items": {"$ref": "#/$defs/id"}
+            }
+          }
+        },
+        "expires_at": {"$ref": "common.schema.json#/$defs/timestamp"}
+      }
+    }
+  }
+}

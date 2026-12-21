@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.postgresql-manager.dev/v1/federation-operation.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "kind", "operation", "project", "id", "depends_on", "spec"],
+  "properties": {
+    "version": {"const": 1},
+    "kind": {"const": "federation-operation"},
+    "operation": {"const": "execute"},
+    "project": {"$ref": "common.schema.json#/$defs/project"},
+    "id": {"$ref": "common.schema.json#/$defs/name"},
+    "depends_on": {"type": "array", "maxItems": 0},
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "instance", "environment", "catalog_sha256", "scope_sha256"],
+      "properties": {
+        "action": {"enum": ["bootstrap-federation", "rotate-federation-source", "withdraw-federation-source", "restore-federation-source", "renew-federation-interface"]},
+        "instance": {"$ref": "control-plane-common.schema.json#/$defs/id"},
+        "environment": {"$ref": "control-plane-common.schema.json#/$defs/environment"},
+        "catalog_sha256": {"$ref": "common.schema.json#/$defs/digest"},
+        "scope_sha256": {"$ref": "common.schema.json#/$defs/digest"},
+        "material_sha256": {"$ref": "common.schema.json#/$defs/digest"},
+        "source": {"$ref": "control-plane-common.schema.json#/$defs/id"},
+        "previous_sha256": {"$ref": "common.schema.json#/$defs/digest"},
+        "interface": {"$ref": "control-plane-common.schema.json#/$defs/id"},
+        "previous_expires_at": {"$ref": "common.schema.json#/$defs/timestamp"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"action": {"const": "bootstrap-federation"}}},
+          "then": {"not": {"anyOf": [{"required": ["source"]}, {"required": ["previous_sha256"]}]}},
+          "else": {"required": ["source", "previous_sha256"]}
+        },
+        {
+          "if": {"properties": {"action": {"const": "withdraw-federation-source"}}},
+          "then": {"not": {"required": ["material_sha256"]}},
+          "else": {"required": ["material_sha256"]}
+        },
+        {
+          "if": {"properties": {"action": {"const": "renew-federation-interface"}}},
+          "then": {"required": ["interface", "previous_expires_at"]},
+          "else": {"not": {"anyOf": [{"required": ["interface"]}, {"required": ["previous_expires_at"]}]}}
+        }
+      ]
+    }
+  }
+}

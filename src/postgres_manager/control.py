@@ -8,6 +8,9 @@ from pathlib import Path
 from scripts.pgmanager.contracts import read
 
 from .catalog import Catalog
+from .catalog.federation import federation_plan
+from .catalog.federation_observation import observe_federation
+from .catalog.federation_probe import probe_federation
 from .catalog.provisioning import catalog_scope, provisioning_requests
 from .catalog.reconcile import collect, plan
 
@@ -21,6 +24,12 @@ def main(argv):
     comparison.add_argument("catalog", type=Path)
     comparison.add_argument("instance")
     comparison.add_argument("--applied", type=Path)
+    federation = sub.add_parser("federation-plan")
+    federation.add_argument("catalog", type=Path)
+    federation.add_argument("instance")
+    modes = federation.add_mutually_exclusive_group()
+    modes.add_argument("--observe", action="store_true")
+    modes.add_argument("--probe-sources", action="store_true")
     provisioning = sub.add_parser("provisioning-requests")
     scope = sub.add_parser("catalog-scope")
     for command in (provisioning, scope):
@@ -51,6 +60,13 @@ def main(argv):
         elif args.command == "catalog-scope":
             provisioning_requests(catalog, args.project, args.instance)
             report = catalog_scope(catalog, args.project, args.instance)
+        elif args.command == "federation-plan":
+            if args.observe:
+                report = observe_federation(catalog, args.instance)
+            elif args.probe_sources:
+                report = probe_federation(catalog, args.instance)
+            else:
+                report = federation_plan(catalog, args.instance)
         else:
             observed = collect(catalog, args.instance, args.instance)
             applied = (
@@ -58,6 +74,8 @@ def main(argv):
             )
             report = plan(catalog, args.instance, observed, applied)
         print(json.dumps(report, indent=2, sort_keys=True))
+        if args.command == "federation-plan" and report["status"] in {"DRIFT", "BLOCKED"}:
+            return 2
     except (ValueError, RuntimeError, OSError, TypeError, KeyError) as error:
         print(json.dumps({"status": "ERROR", "error": str(error)}), file=sys.stderr)
         return 1
