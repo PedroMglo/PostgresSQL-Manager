@@ -68,6 +68,34 @@ publicação. Os pedidos de cliente selados seguem a operação
 `execute-sealed-security` no workflow privado **PostgreSQL approved operation**.
 Consulte [a pré-validação PKI e o procedimento de execução](docs/SEALED-APPROVALS.md).
 
+## Credenciais GitHub da autoridade
+
+O leitor de consumidores privados e o writer de decisões são identidades distintas:
+
+- **Leitura:** os workflows recebem o secret `POSTGRES_CONSUMER_READ_TOKEN` em
+  `CONSUMER_READ_TOKEN`. A credencial precisa de **Contents read** e **Metadata
+  read** nas origens autorizadas. Confirme o proprietário, os repositórios
+  selecionados e a aprovação da organização, quando exigida, no PAT ou na
+  instalação da App que fornece essa credencial.
+- **Escrita de decisões:** `POSTGRES_DECISION_APP_ID` (variável) e
+  `POSTGRES_DECISION_APP_PRIVATE_KEY` (secret) emitem um token da App limitado à
+  autoridade, com **Contents write** e **Pull requests write**, para commits e
+  PRs de decisão. `POSTGRES_DECISION_TOKEN` é o fallback quando o App ID está
+  vazio. Esta App de escrita não comprova acesso de leitura aos consumidores.
+
+Ao registar um consumidor em `policies/authority.json`, reveja também o âmbito
+real do leitor: o registo não amplia um PAT nem uma instalação da App. Acrescente
+apenas a origem autorizada e preserve os acessos existentes. Registe no README
+privado da autoridade a referência de custódia e o nome do secret, sem valores,
+e qualifique a leitura no próprio workflow nativo e na revisão fixada. Uma
+consulta administrativa com outra credencial ou a leitura normal de um repo
+público não atesta a identidade do workflow. Um HTTP 404, por si só, também não
+identifica qual origem falhou. Não copie credenciais de outro ambiente nem use
+uma credencial humana como substituição implícita.
+
+Siga a [ativação GitHub](docs/ACTIVATION.md#github) e confira os workflows da
+revisão em `policies/manager-code.sha` antes de atualizar a autoridade.
+
 ## Governação v1
 
 - [Arquitetura, autoridade e ciclo do pedido](docs/ARCHITECTURE.md)
