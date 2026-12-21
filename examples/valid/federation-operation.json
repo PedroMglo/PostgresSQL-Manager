@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "kind": "federation-operation",
+  "operation": "execute",
+  "project": "federation",
+  "id": "bootstrap_virtual_federation",
+  "depends_on": [],
+  "spec": {
+    "action": "bootstrap-federation",
+    "instance": "mesh-dev",
+    "environment": "dev",
+    "catalog_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "scope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "material_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+}

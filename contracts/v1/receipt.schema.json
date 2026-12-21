@@ -89,6 +89,9 @@
             },
             {
               "const": "maintenance-operation"
+            },
+            {
+              "const": "federation-operation"
             }
           ]
         },
@@ -163,7 +166,12 @@
             "inventory",
             "maintenance-check",
             "backup",
-            "restore-test"
+            "restore-test",
+            "bootstrap-federation",
+            "rotate-federation-source",
+            "withdraw-federation-source",
+            "restore-federation-source",
+            "renew-federation-interface"
           ]
         },
         "operation": {

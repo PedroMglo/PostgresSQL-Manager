@@ -306,7 +306,15 @@ def main(argv=None):
     release.add_argument("request_sha256")
     adoption = sub.add_parser("adopt-catalog")
     adoption.add_argument("request_sha256")
-    for action in ("stage-security", "execute-maintenance"):
+    federation_actions = (
+        "preflight-federation",
+        "bootstrap-federation",
+        "rotate-federation-source",
+        "withdraw-federation-source",
+        "restore-federation-source",
+        "renew-federation-interface",
+    )
+    for action in ("stage-security", "execute-maintenance", *federation_actions):
         sub.add_parser(action).add_argument("request_sha256")
     sub.add_parser("verify-main")
     comparison = sub.add_parser("shadow")
@@ -502,6 +510,19 @@ def main(argv=None):
 
             return execute_maintenance(
                 api, policy, revision(), args.request_sha256, verify_authority_snapshot
+            )
+        elif args.command in federation_actions:
+            from postgres_manager.operations.federation import execute_federation
+
+            preflight_only = args.command == "preflight-federation"
+            return execute_federation(
+                api,
+                policy,
+                revision(),
+                args.request_sha256,
+                verify_authority_snapshot,
+                action="bootstrap-federation" if preflight_only else args.command,
+                preflight_only=preflight_only,
             )
         return 0
     except (ValueError, RuntimeError) as error:

@@ -2,6 +2,8 @@
 
 from scripts.pgmanager.contracts import reference_system_identifier_sha256, validate
 
+from .federation import validate_federation
+
 KINDS = {
     "role": "roles",
     "database": "databases",
@@ -28,7 +30,15 @@ class Catalog:
         self.value = value
         self.new_only = value.get("adoption_policy") == "new-only"
         self.items = {}
-        for collection in ("instances", "projects", *KINDS.values(), "bindings", "releases"):
+        for collection in (
+            "instances",
+            "projects",
+            *KINDS.values(),
+            "bindings",
+            "releases",
+            "federation_sources",
+            "federation_interfaces",
+        ):
             entries = value.get(collection, [])
             self.items[collection] = {entry["id"]: entry for entry in entries}
             if len(self.items[collection]) != len(entries):
@@ -38,6 +48,7 @@ class Catalog:
         self.check_bindings()
         self.check_memberships()
         self.check_releases()
+        validate_federation(self)
 
     def get(self, collection, identity):
         try:

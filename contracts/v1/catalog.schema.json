@@ -19,6 +19,14 @@
     "contract": {
       "const": "postgres-manager.catalog.v1"
     },
+    "federation_sources": {
+      "type": "array",
+      "items": {"$ref": "federation-catalog.schema.json#/$defs/source"}
+    },
+    "federation_interfaces": {
+      "type": "array",
+      "items": {"$ref": "federation-catalog.schema.json#/$defs/interface"}
+    },
     "instances": {
       "type": "array",
       "uniqueItems": true,
@@ -154,6 +162,9 @@
           },
           "owner": {
             "$ref": "control-plane-common.schema.json#/$defs/id"
+          },
+          "purpose": {
+            "enum": ["domain", "federation", "operational"]
           },
           "classification": {
             "enum": [
