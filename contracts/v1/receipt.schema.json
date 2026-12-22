@@ -163,7 +163,9 @@
             "inventory",
             "maintenance-check",
             "backup",
-            "restore-test"
+            "restore-test",
+            "project-restore-test",
+            "project-backup"
           ]
         },
         "operation": {

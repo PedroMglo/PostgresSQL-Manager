@@ -55,57 +55,10 @@ def restore_test(
             for db in manifest["databases"]:
                 name = db["name"]
                 archive_bytes = (area / db["file"]).read_bytes()
-                restore_database(target, bootstrap, archive_bytes)
-                schema_method = verify_restored_schema(
-                    target, bootstrap, name, archive_bytes, replay_schema=replay_schema
-                )
-                # Comparar o archive com novo dump do restauro: dados COPY e sequência,
-                # sem consultar produção em mudança nem escrever plaintext nos relatórios.
-                original = docker(
-                    "exec",
-                    "-i",
-                    target,
-                    "pg_restore",
-                    "--data-only",
-                    "--file=-",
-                    data=archive_bytes,
-                    timeout=300,
-                )
-                restored = docker(
-                    "exec",
-                    "--env",
-                    f"PGDATABASE={name}",
-                    target,
-                    "pg_dump",
-                    "-U",
-                    bootstrap,
-                    "--data-only",
-                    timeout=300,
-                )
-                a, b = copy_fingerprints(original), copy_fingerprints(restored)
-                if a != b:
-                    raise RuntimeError("Conteúdo restaurado difere do dump autenticado")
-                objects = (
-                    execute_restore_sql(
-                        target,
-                        bootstrap,
-                        b"SELECT count(*) FROM pg_class WHERE relnamespace NOT IN (SELECT oid FROM pg_namespace WHERE nspname LIKE 'pg_%' OR nspname='information_schema');",
-                        name,
-                    )
-                    .decode()
-                    .strip()
-                )
                 result["databases"].append(
-                    {
-                        "name": name,
-                        "copy_tables": len(a["tables"]),
-                        "rows": sum(v["rows"] for v in a["tables"].values()),
-                        "sequences": len(a["sequences"]),
-                        "relations": int(objects),
-                        "data_comparison": "PASS",
-                        "schema_security_comparison": "PASS",
-                        "schema_comparison_method": schema_method,
-                    }
+                    restore_verified_database(
+                        target, bootstrap, name, archive_bytes, replay_schema=replay_schema
+                    )
                 )
             verify_restored_globals(target, bootstrap, globals_snapshot)
             archive_digest = sha256(path)
@@ -224,6 +177,54 @@ def restore_database(target, bootstrap, archive, *, schema_only=False):
         data=archive,
         timeout=1800,
     )
+
+
+def restore_verified_database(target, bootstrap, name, archive, *, replay_schema=None):
+    restore_database(target, bootstrap, archive)
+    schema_method = verify_restored_schema(
+        target, bootstrap, name, archive, replay_schema=replay_schema
+    )
+    # Comparar com o dump autenticado, sem consultar produção em mudança.
+    original = docker(
+        "exec",
+        "-i",
+        target,
+        "pg_restore",
+        "--data-only",
+        "--file=-",
+        data=archive,
+        timeout=300,
+    )
+    restored = docker(
+        "exec",
+        "--env",
+        f"PGDATABASE={name}",
+        target,
+        "pg_dump",
+        "-U",
+        bootstrap,
+        "--data-only",
+        timeout=300,
+    )
+    captured = copy_fingerprints(original)
+    if captured != copy_fingerprints(restored):
+        raise RuntimeError("Conteúdo restaurado difere do dump autenticado")
+    objects = execute_restore_sql(
+        target,
+        bootstrap,
+        b"SELECT count(*) FROM pg_class WHERE relnamespace NOT IN (SELECT oid FROM pg_namespace WHERE nspname LIKE 'pg_%' OR nspname='information_schema');",
+        name,
+    )
+    return {
+        "name": name,
+        "copy_tables": len(captured["tables"]),
+        "rows": sum(v["rows"] for v in captured["tables"].values()),
+        "sequences": len(captured["sequences"]),
+        "relations": int(objects),
+        "data_comparison": "PASS",
+        "schema_security_comparison": "PASS",
+        "schema_comparison_method": schema_method,
+    }
 
 
 def dump_schema(target, bootstrap, database, restriction):
