@@ -36,6 +36,83 @@
    dos eventos OpenLineage no Marquez. Manter o bundle anterior e a origem
    original disponíveis para rollback até concluir e aprovar a paridade.
 
+## Ensaio de restauro de um projeto
+
+A ação aprovada `project-restore-test` seleciona um arquivo
+`pgproject-*.gpg` da cópia independente. O pedido fixa o nome, o SHA-256
+do arquivo e o digest canónico do âmbito. O runner lê esse âmbito de
+`PGMANAGER_PROJECT_BACKUP_SCOPE_FILE` e a baseline de roles de
+`PGMANAGER_PROJECT_ROLE_BASELINE_FILE`, ambos privados. O âmbito fixa o
+projeto, a instância, o catálogo, a janela de captura, as bases e a imagem
+local da prova.
+
+A baseline `postgres-ops.project-role-baseline.v1` declara as roles
+geridas e os seus limites de ligações, bem como as memberships restritas
+do Manager. O ensaio confere o digest da baseline e aplica os mesmos
+defaults de privilégios do provisionamento. A comparação no destino
+confirma as roles e memberships em âmbito, os owners, ACL, RLS, dados e
+sequências de cada base. O destino é descartável, com PGDATA próprio, sem
+rede nem portas publicadas.
+
+A captura de projeto exige uma guarda de quiescência comum aos writers
+durante os dumps. A prova de restauro valida a recuperação do arquivo
+aprovado. A evidência da quiescência na origem deve ser verificada pelo
+coordenador da captura.
+
+A ação protegida `project-backup` fixa o digest do âmbito e da implementação
+local que consulta a janela. O runner lê essa implementação de
+`PGMANAGER_PROJECT_WINDOW_VERIFIER_FILE`. Em cada consulta, envia o projeto,
+a instância, o ambiente, o digest da janela e um desafio novo. O verificador
+revisto só devolve `HELD` para a janela efetiva e repete esses campos e o desafio.
+O Manager compara também as identidades físicas das bases e verifica sessões,
+transações preparadas e subscrições ativas antes e depois de cada dump. As
+consultas PostgreSQL complementam as guardas mantidas pelo coordenador.
+
+O arquivo cifrado é publicado localmente antes de ser copiado para o volume
+independente. Se a cópia falhar, o journal conserva o nome e o SHA-256 do
+arquivo concluído. A execução do mesmo pedido retoma exclusivamente a cópia
+desse arquivo. O recibo assinado exige a prova dos dois dispositivos.
+Ao repetir um pedido já concluído, o Manager volta a verificar o SHA-256
+dos dois ficheiros antes de emitir outro recibo. Se a cópia estiver ausente
+ou tiver divergido, o pedido para e preserva o journal anterior. Esta
+verificação de um pedido concluído não cria nem substitui arquivos.
+
+Para verificar uma captura recorrente, executar
+`postgresctl admin verify-project-backup "$BINDING" "$CAPTURE_JOURNAL" "$ISSUER_PUBLIC_KEY"`.
+Usar um binding com a aprovação `project-backup` e os campos de identidade
+abaixo. O resultado confirma o arquivo, a cópia e o digest da janela
+associados ao recibo assinado. Usar `captured_at` para calcular a idade do
+backup. Esta data vem do nome autenticado do arquivo, criado antes do
+primeiro dump. `verified_at` indica quando o recibo foi assinado após a
+verificação da cópia. A prova de restauro usa o verificador seguinte.
+
+Para verificar as duas operações em conjunto, usar os journals completos da
+captura e do restauro, a chave pública do emissor e o binding privado
+revisto pelo coordenador:
+
+```sh
+./postgresctl admin verify-project-recovery \
+  "$BINDING" "$CAPTURE_JOURNAL" "$RESTORE_JOURNAL" "$ISSUER_PUBLIC_KEY"
+```
+
+O binding inclui `version: 1`, `receipt_project` com o ID do repositório
+de pedidos e `scope` com o objeto de âmbito do catálogo aprovado para o
+arquivo. `issuer_key_sha256` fixa os bytes da chave pública. As entradas
+`project-backup` e `project-restore-test` fixam, para cada operação,
+`request_sha256`, `manager_commit`, `decision_commit`, `decision_pr`
+e `issue`. Obter esses valores das aprovações protegidas por um canal
+independente dos journals fornecidos.
+
+O comando verifica as assinaturas, as decisões, a instância, o ambiente,
+o digest de cada evidência e a associação ao mesmo arquivo e janela.
+A evidência assinada de cada operação inclui o digest do âmbito completo.
+O verificador compara-o com o âmbito do binding, incluindo os nomes, OIDs
+e proprietários aprovados, mesmo quando o número de bases não muda.
+Também verifica os dispositivos da cópia e a lista exata de bases
+restauradas com dados, ACL e roles validados. O resultado é prova histórica
+daquele ponto de recuperação. Os recibos CONNECT conservam a sua janela de
+validade operacional.
+
 ## Prova sintética
 
 `tests/mesh_recovery_smoke.sh` usa o catálogo sintético com sete BDs de

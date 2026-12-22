@@ -51,7 +51,9 @@
             "inventory",
             "maintenance-check",
             "backup",
-            "restore-test"
+            "restore-test",
+            "project-restore-test",
+            "project-backup"
           ]
         },
         "instance": {
@@ -65,27 +67,88 @@
         },
         "archive_sha256": {
           "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "archive_name": {
+          "type": "string",
+          "pattern": "^pgproject-[0-9]{8}T[0-9]{12}Z\\.gpg(?![\\s\\S])"
+        },
+        "scope_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
+        },
+        "window_verifier_sha256": {
+          "$ref": "control-plane-common.schema.json#/$defs/digest"
         }
       },
-      "if": {
-        "properties": {
-          "action": {
-            "const": "restore-test"
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": ["restore-test", "project-restore-test"]
+              }
+            }
+          },
+          "then": {
+            "required": ["archive_sha256"]
+          },
+          "else": {
+            "not": {
+              "required": ["archive_sha256"]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "project-restore-test"
+              }
+            }
+          },
+          "then": {
+            "required": ["archive_name"]
+          },
+          "else": {
+            "not": {
+              "required": ["archive_name"]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": ["project-backup", "project-restore-test"]
+              }
+            }
+          },
+          "then": {
+            "required": ["scope_sha256"]
+          },
+          "else": {
+            "not": {
+              "required": ["scope_sha256"]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "project-backup"
+              }
+            }
+          },
+          "then": {
+            "required": ["window_verifier_sha256"]
+          },
+          "else": {
+            "not": {
+              "required": ["window_verifier_sha256"]
+            }
           }
         }
-      },
-      "then": {
-        "required": [
-          "archive_sha256"
-        ]
-      },
-      "else": {
-        "not": {
-          "required": [
-            "archive_sha256"
-          ]
-        }
-      }
+      ]
     }
   }
 }

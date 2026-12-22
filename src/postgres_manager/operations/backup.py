@@ -191,6 +191,36 @@ def source_identity():
         """)[0]
 
 
+def dump_database(name, path):
+    # O nome segue por variável de ambiente e o stdout fica no ficheiro privado.
+    with path.open("wb") as out:
+        result = subprocess.run(
+            DOCKER
+            + [
+                "exec",
+                "--user",
+                "postgres",
+                "-e",
+                f"PGDATABASE={name}",
+                CONTAINER,
+                "pg_dump",
+                "-w",
+                "-U",
+                "postgres",
+                "-Fc",
+                "--lock-wait-timeout=5s",
+            ],
+            stdout=out,
+            stderr=subprocess.PIPE,
+            timeout=1800,
+            check=False,
+        )
+    if result.returncode:
+        raise RuntimeError(
+            f"pg_dump falhou (exit {result.returncode}); backup incompleto não publicado"
+        )
+
+
 def backup(expected_source=None):
     key = secure_key()
     del key
@@ -220,33 +250,7 @@ def backup(expected_source=None):
                 continue
             name = db["datname"]
             filename = f"db-{idx:03}.dump"
-            # stdout em ficheiro; nada de dados de produção na memória/logs do operador.
-            with (area / filename).open("wb") as out:
-                p = subprocess.run(
-                    DOCKER
-                    + [
-                        "exec",
-                        "--user",
-                        "postgres",
-                        "-e",
-                        f"PGDATABASE={name}",
-                        CONTAINER,
-                        "pg_dump",
-                        "-w",
-                        "-U",
-                        "postgres",
-                        "-Fc",
-                        "--lock-wait-timeout=5s",
-                    ],
-                    stdout=out,
-                    stderr=subprocess.PIPE,
-                    timeout=1800,
-                    check=False,
-                )
-            if p.returncode:
-                raise RuntimeError(
-                    f"pg_dump falhou (exit {p.returncode}); backup incompleto não publicado"
-                )
+            dump_database(name, area / filename)
             manifest["databases"].append({"name": name, "file": filename, "owner": db["owner"]})
         (area / "globals.sql").write_bytes(
             docker(
@@ -364,46 +368,58 @@ def safe_unpack(archive, area):
     return manifest
 
 
+def copy_independent_archive(
+    source, dest, directory_fd, *, expected_sha256=None, verify_only=False
+):
+    """Publica ou verifica um arquivo exato no destino aberto, sem alterar a retenção."""
+    local = file_snapshot(source)
+    device = os.fstat(directory_fd).st_dev
+    if local["device"] == device:
+        raise ValueError("A origem e a cópia estão no mesmo dispositivo")
+    final = dest / source.name
+    digest = sha256(source)
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError("O arquivo de origem difere do SHA-256 aprovado")
+    try:
+        remote = file_snapshot(final)
+    except FileNotFoundError:
+        if verify_only:
+            raise RuntimeError("A cópia independente registada está ausente") from None
+        with tempfile.NamedTemporaryFile(dir=dest, prefix=".copy-", delete=False) as out:
+            partial = Path(out.name)
+            try:
+                with source.open("rb") as src:
+                    shutil.copyfileobj(src, out)
+                out.flush()
+                os.fsync(out.fileno())
+                if sha256(partial) != digest or file_snapshot(source) != local:
+                    raise RuntimeError("Cópia independente não corresponde ao arquivo estável")
+                # Uma repetição concorrente nunca substitui um arquivo publicado.
+                os.link(partial, final)
+            finally:
+                partial.unlink(missing_ok=True)
+        os.fsync(directory_fd)
+        remote = file_snapshot(final)
+    if remote["device"] != device or sha256(final) != digest or file_snapshot(final) != remote:
+        raise RuntimeError("A cópia independente existente diverge; arquivo preservado")
+    if file_snapshot(source) != local:
+        raise RuntimeError("O arquivo local mudou durante a verificação")
+    return {
+        "status": "PASS",
+        "archive": source.name,
+        "sha256": digest,
+        "local_file": local,
+        "offsite_file": remote,
+    }
+
+
 def sync_offsite(path=None):
     with offsite_directory(create=True) as (dest, directory_fd):
         files = sorted((STATE / "backups").glob("pgops-*.gpg"))
         source = Path(path) if path else (files[-1] if files else None)
         if source is None:
             raise ValueError("Backup regular em falta")
-        local = file_snapshot(source)
-        device = os.fstat(directory_fd).st_dev
-        if local["device"] == device:
-            raise ValueError("A origem e a cópia estão no mesmo dispositivo")
-        final = dest / source.name
-        digest = sha256(source)
-        try:
-            previous = file_snapshot(final)
-        except FileNotFoundError:
-            with tempfile.NamedTemporaryFile(dir=dest, prefix=".copy-", delete=False) as out:
-                partial = Path(out.name)
-                try:
-                    with source.open("rb") as src:
-                        shutil.copyfileobj(src, out)
-                    out.flush()
-                    os.fsync(out.fileno())
-                    if sha256(partial) != digest or file_snapshot(source) != local:
-                        raise RuntimeError("Cópia independente não corresponde ao arquivo estável")
-                    # Uma repetição concorrente nunca substitui um arquivo publicado.
-                    os.link(partial, final)
-                finally:
-                    partial.unlink(missing_ok=True)
-            os.fsync(directory_fd)
-            remote = file_snapshot(final)
-        else:
-            if (
-                previous["device"] != device
-                or sha256(final) != digest
-                or file_snapshot(final) != previous
-            ):
-                raise RuntimeError("A cópia independente existente diverge; arquivo preservado")
-            remote = previous
-        if file_snapshot(source) != local:
-            raise RuntimeError("O arquivo local mudou durante a verificação")
+        proof = copy_independent_archive(source, dest, directory_fd)
         files = sorted(
             p
             for p in dest.iterdir()
@@ -413,18 +429,11 @@ def sync_offsite(path=None):
             old.unlink()
     atomic_json(
         STATE / "last-offsite.json",
-        {
-            "status": "PASS",
-            "at": now(),
-            "archive": source.name,
-            "sha256": digest,
-            "local_file": local,
-            "offsite_file": remote,
-        },
+        proof | {"at": now()},
     )
     return {
         "status": "PASS",
         "archive": source.name,
-        "sha256": digest,
+        "sha256": proof["sha256"],
         "independent_filesystem": True,
     }

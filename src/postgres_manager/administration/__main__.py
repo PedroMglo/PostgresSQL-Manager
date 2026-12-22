@@ -317,6 +317,13 @@ def main(argv=None):
     verification.add_argument("public_key")
     verification.add_argument("main_sha")
     verification.add_argument("--environment", choices=("dev", "prd"))
+    for action in ("verify-project-backup", "verify-project-recovery"):
+        proof = sub.add_parser(action)
+        proof.add_argument("binding")
+        proof.add_argument("capture_journal")
+        if action == "verify-project-recovery":
+            proof.add_argument("restore_journal")
+        proof.add_argument("public_key")
     for command in ("sealed-commitment", "verify-sealed-request"):
         sealed = sub.add_parser(command)
         sealed.add_argument("envelope")
@@ -377,6 +384,24 @@ def main(argv=None):
                 environment=args.environment,
             )
             print(canonical(verified).decode())
+            return 0
+        if args.command in {"verify-project-backup", "verify-project-recovery"}:
+            from pathlib import Path
+
+            from postgres_manager.operations.project_recovery_proof import (
+                verify_project_backup,
+                verify_project_recovery,
+            )
+
+            binding = read(Path(args.binding))
+            capture = read(Path(args.capture_journal))
+            key = Path(args.public_key)
+            report = (
+                verify_project_recovery(binding, capture, read(Path(args.restore_journal)), key)
+                if args.command == "verify-project-recovery"
+                else verify_project_backup(binding, capture, key)
+            )
+            print(canonical(report).decode())
             return 0
         policy = authority()
         if args.command == "execute-sealed-security":

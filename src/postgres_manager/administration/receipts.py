@@ -53,9 +53,7 @@ def sign(key, payload):
     return envelope
 
 
-def verify(envelope, key, binding, expected_revision, *, environment=None, now=None):
-    now = now or datetime.now(timezone.utc)
-    validate(binding, "binding")
+def verify_signed_payload(envelope, key):
     validate(envelope, "signed_receipt")
     payload = envelope["payload"]
     try:
@@ -63,6 +61,13 @@ def verify(envelope, key, binding, expected_revision, *, environment=None, now=N
     except binascii.Error:
         raise Invalid("Assinatura malformada") from None
     crypto("-verify", key, canonical(payload), signature)
+    return payload
+
+
+def verify(envelope, key, binding, expected_revision, *, environment=None, now=None):
+    now = now or datetime.now(timezone.utc)
+    validate(binding, "binding")
+    payload = verify_signed_payload(envelope, key)
     age = now - datetime.fromisoformat(payload["verified_at"])
     proof = payload["resource"]
     expected = binding["resource"]
