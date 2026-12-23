@@ -88,16 +88,18 @@ O ensaio `tests/bootstrap_cluster_smoke.sh` usa apenas volumes descartáveis.
    canónica. A referência opaca à credencial permanece no consumidor.
 
    ```sh
-   ./postgresctl admin verify-receipt recibo.json binding.json emissor.pub "$AUTHORITY_SHA" --environment dev
+   ./postgresctl admin verify-connect-receipt recibo.json binding.json emissor.pub "$ISSUANCE_SHA" --environment dev
    ```
 
-   O parâmetro de ambiente exige prova assinada do ambiente e da instância
-   física. Os recibos v1 anteriores continuam verificáveis na chamada legada.
-   Para prontidão do Airflow, confirme a revisão por canal confiável, use o
-   ambiente da Connection e execute também o teste nativo do provider no
-   worker desse ambiente. O recibo tem validade máxima de duas horas e
-   expira antes se o pedido ou alguma dependência direta ou transitiva expirar.
-   O recibo comprova CONNECT. O teste do worker verifica a conectividade do consumidor.
+   Este comando exige prova assinada do ambiente e da instância física.
+   Use-o com o relatório canónico atual da autoridade em estado `VERIFIED`
+   e fixe a revisão de emissão aprovada. A data da observação aparece em
+   `verified_at`. Quando o pedido ou uma dependência direta ou transitiva
+   tem prazo, o recibo assinado inclui `expires_at` e a verificação respeita
+   esse prazo. Para a prontidão do Airflow, reconcilie o relatório atual e
+   execute o teste nativo do provider no worker do ambiente da Connection.
+   A chamada `verify-receipt` conserva o limite de duas horas para
+   verificações pontuais e recibos locais.
 
 5. Coordene pausa, drain e retoma no Airflow. O PostgreSQL Manager só assume a
    mutação física após equivalência e autorização. Faça backup e ensaio de

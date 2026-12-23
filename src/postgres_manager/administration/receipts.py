@@ -65,6 +65,21 @@ def verify_signed_payload(envelope, key):
 
 
 def verify(envelope, key, binding, expected_revision, *, environment=None, now=None):
+    return _verify_connect(
+        envelope, key, binding, expected_revision, environment=environment, now=now, max_age=MAX_AGE
+    )
+
+
+def verify_connect_receipt(envelope, key, binding, expected_revision, *, environment, now=None):
+    """Verify a scoped CONNECT receipt obtained from the authority's current report."""
+    if environment not in ("dev", "prd"):
+        raise Invalid("O recibo CONNECT exige um ambiente dev ou prd")
+    return _verify_connect(
+        envelope, key, binding, expected_revision, environment=environment, now=now, max_age=None
+    )
+
+
+def _verify_connect(envelope, key, binding, expected_revision, *, environment, now, max_age):
     now = now or datetime.now(timezone.utc)
     validate(binding, "binding")
     payload = verify_signed_payload(envelope, key)
@@ -79,7 +94,8 @@ def verify(envelope, key, binding, expected_revision, *, environment=None, now=N
         or payload["pre"] != "PASS"
         or payload["post"] != "PASS"
         or payload["manager_commit"] != expected_revision
-        or not timedelta(0) <= age <= MAX_AGE
+        or age < timedelta(0)
+        or (max_age is not None and age > max_age)
         or (payload.get("expires_at") and datetime.fromisoformat(payload["expires_at"]) <= now)
         or payload["project"] != binding["project"]
         or payload["instance"] != binding["instance"]

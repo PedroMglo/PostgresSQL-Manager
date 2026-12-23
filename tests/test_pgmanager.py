@@ -28,7 +28,7 @@ from scripts.pgmanager.git_state import (
     verify_authority_layout,
     verify_decision_graph,
 )
-from scripts.pgmanager.receipts import payload, sign, verify
+from scripts.pgmanager.receipts import payload, sign, verify, verify_connect_receipt
 from scripts.pgmanager.reconcile import reconcile
 
 from scripts.pgmanager import github
@@ -765,6 +765,36 @@ class Authorization(unittest.TestCase):
                     now=now,
                 )
 
+            later = now + timedelta(days=30)
+            self.assertEqual(
+                verify_connect_receipt(
+                    scoped_envelope, pub, expected, snapshot, environment="dev", now=later
+                ),
+                scoped,
+            )
+            tampered = copy.deepcopy(scoped_envelope)
+            tampered["payload"]["issue"] += 1
+            for receipt, supplied, revision, environment, instant in (
+                (tampered, expected | {"receipt_sha256": digest(tampered)}, snapshot, "dev", later),
+                (scoped_envelope, expected, "c" * 40, "dev", later),
+                (scoped_envelope, expected, snapshot, "prd", later),
+                (scoped_envelope, expected, snapshot, None, later),
+                (scoped_envelope, expected, snapshot, "dev", now - timedelta(seconds=1)),
+                (
+                    scoped_envelope,
+                    expected
+                    | {"scope": expected["scope"] | {"system_identifier_sha256": digest("9876")}},
+                    snapshot,
+                    "dev",
+                    later,
+                ),
+                (envelope, binding, snapshot, "dev", later),
+            ):
+                with self.assertRaises(Invalid):
+                    verify_connect_receipt(
+                        receipt, pub, supplied, revision, environment=environment, now=instant
+                    )
+
     def test_connect_receipt_expires_with_a_transitive_dependency(self):
         now = datetime(2030, 1, 1, tzinfo=timezone.utc)
         deadline = now + timedelta(minutes=10)
@@ -822,6 +852,26 @@ class Authorization(unittest.TestCase):
             )
             with self.assertRaises(Invalid):
                 verify(envelope, pub, binding, snapshot, now=deadline)
+
+            scope = {"environment": "prd", "system_identifier_sha256": digest("1234")}
+            scoped = proof | {"scope": scope}
+            receipt = sign(key, scoped)
+            registered = binding | {"receipt_sha256": digest(receipt), "scope": scope}
+            self.assertEqual(
+                verify_connect_receipt(
+                    receipt,
+                    pub,
+                    registered,
+                    snapshot,
+                    environment="prd",
+                    now=deadline - timedelta(seconds=1),
+                ),
+                scoped,
+            )
+            with self.assertRaises(Invalid):
+                verify_connect_receipt(
+                    receipt, pub, registered, snapshot, environment="prd", now=deadline
+                )
 
 
 if __name__ == "__main__":
