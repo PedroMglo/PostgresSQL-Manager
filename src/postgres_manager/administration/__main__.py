@@ -37,7 +37,7 @@ from .github import (
 )
 from .postgres import Blocked
 from .projects import sync_projects
-from .receipts import verify
+from .receipts import verify, verify_connect_receipt
 from .reconcile import reconcile_and_report, reconciliation_failed
 
 
@@ -311,12 +311,15 @@ def main(argv=None):
     sub.add_parser("verify-main")
     comparison = sub.add_parser("shadow")
     comparison.add_argument("contract")
-    verification = sub.add_parser("verify-receipt")
-    verification.add_argument("receipt")
-    verification.add_argument("binding")
-    verification.add_argument("public_key")
-    verification.add_argument("main_sha")
-    verification.add_argument("--environment", choices=("dev", "prd"))
+    for action in ("verify-receipt", "verify-connect-receipt"):
+        verification = sub.add_parser(action)
+        verification.add_argument("receipt")
+        verification.add_argument("binding")
+        verification.add_argument("public_key")
+        verification.add_argument("main_sha")
+        verification.add_argument(
+            "--environment", choices=("dev", "prd"), required=action == "verify-connect-receipt"
+        )
     for action in ("verify-project-backup", "verify-project-recovery"):
         proof = sub.add_parser(action)
         proof.add_argument("binding")
@@ -373,10 +376,13 @@ def main(argv=None):
             )
             print_changes(observation)
             return 0
-        if args.command == "verify-receipt":
+        if args.command in {"verify-receipt", "verify-connect-receipt"}:
             from pathlib import Path
 
-            verified = verify(
+            verifier = (
+                verify_connect_receipt if args.command == "verify-connect-receipt" else verify
+            )
+            verified = verifier(
                 read(Path(args.receipt)),
                 args.public_key,
                 read(Path(args.binding)),
