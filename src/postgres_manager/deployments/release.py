@@ -8,7 +8,7 @@ from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 
 from scripts.pgmanager.contracts import ROOT, Invalid, canonical, digest, read, validate
-from scripts.pgmanager.github import PUBLIC_MANAGER, report
+from scripts.pgmanager.github import PUBLIC_MANAGER, consumer_reader, report
 from scripts.pgmanager.postgres import Blocked
 from scripts.pgmanager.receipts import crypto, preflight_key, sign
 from scripts.pgmanager.sealed_approvals import code_git
@@ -111,7 +111,7 @@ def preflight(db, instance, role, spec):
         raise Blocked("Role Sqitch excessiva ou registry/schema por preparar")
 
 
-def artifact_source(api, grant, binding):
+def artifact_source(api, policy, grant, binding):
     spec = grant["request"]["spec"]
     if binding.get("managed_plan") == "domain-audit":
         if spec["plan_dir"] != "deployments/domain-audit":
@@ -124,7 +124,10 @@ def artifact_source(api, grant, binding):
             ) from None
         return ROOT, PUBLIC_MANAGER
     origin = grant["source"]["repository"]
-    ancestor = api.get(f"repos/{origin}/compare/{spec['revision']}...{grant['source']['commit']}")
+    reader = consumer_reader(api, policy, origin)
+    ancestor = reader.get(
+        f"repos/{origin}/compare/{spec['revision']}...{grant['source']['commit']}"
+    )
     if ancestor["merge_base_commit"]["sha"] != spec["revision"]:
         raise Invalid("Revisão do plano fora do histórico aprovado")
     return Path(os.environ["PGMANAGER_SOURCE_ROOT"]) / origin, None
@@ -188,7 +191,7 @@ def deploy_release(api, policy, snapshot_sha, sha, verify_authority):
     catalog = Catalog(read(private_input("PGMANAGER_CATALOG_FILE"), max_bytes=4 * 1024 * 1024))
     instance, role = scope(catalog, grant)
     source, artifact_repository = artifact_source(
-        api, grant, catalog.get("bindings", spec["binding"])
+        api, policy, grant, catalog.get("bindings", spec["binding"])
     )
     verify_dev(catalog, spec, origin, grant["request"]["project"], artifact_repository)
 
