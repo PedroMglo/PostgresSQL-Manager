@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import psycopg
@@ -27,6 +28,7 @@ ADMIN_REVISION = "1" * 40
 class FixtureGitHub:
     def __init__(self, source):
         self.source = source
+        self.consumer_reader = SimpleNamespace(get=self.read_consumer)
 
     def get(self, endpoint):
         return {
@@ -35,6 +37,11 @@ class FixtureGitHub:
                 "protected": True,
                 "commit": {"sha": ADMIN_REVISION},
             },
+        }[endpoint]
+
+    def read_consumer(self, endpoint):
+        return {
+            f"repos/{CONSUMER}": {"visibility": "private"},
             f"repos/{CONSUMER}/compare/{self.source}...{self.source}": {
                 "merge_base_commit": {"sha": self.source}
             },
