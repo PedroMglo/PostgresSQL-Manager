@@ -160,6 +160,10 @@ manutenção, segurança, adoção e releases SQL têm os seus canais administra
 O workflow de descoberta utiliza acesso de leitura e os PRs de decisão continuam
 a exigir autorização no PostgreSQL Manager.
 
+Se uma origem contiver um pedido inválido, a descoberta exclui o conjunto desse
+projeto e publica os pedidos dos projetos válidos. O workflow reporta os projetos
+bloqueados e termina com erro para sinalizar a descoberta incompleta.
+
 ## Anfitrião privado
 
 A ativação dos consumidores com nomes físicos explícitos usa a autoridade

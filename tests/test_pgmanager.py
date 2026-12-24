@@ -210,6 +210,45 @@ class AirflowDiscovery(unittest.TestCase):
             [call.args[0] for call in self.api.get.call_args_list],
         )
 
+    def test_invalid_project_does_not_publish_partial_requests_or_block_other_projects(self):
+        project = "aqua"
+        repo = "example/water"
+        valid = fixture(digest)["writer"] | {
+            "project": project,
+            "spec": {"name": "aqua_writer", "login": True},
+        }
+        invalid = valid | {"id": "extra", "spec": {"name": "aqua_extra", "login": True}}
+        requests = {f"requests/{project}/{item['id']}.json": item for item in (valid, invalid)}
+        self.policy["projects"][project] = {
+            "repository": repo,
+            "branch": "main",
+            "catalog_scope": {
+                "project": "aqua-dev",
+                "databases": ["aqua_db"],
+                "roles": ["aqua_writer"],
+            },
+        }
+        self.replies |= {
+            f"repos/{self.policy['repository']}": {"visibility": "private"},
+            f"repos/{repo}": {"visibility": "public"},
+            f"repos/{repo}/branches/main": {"commit": {"sha": self.tip}},
+            f"repos/{repo}/git/trees/{self.tip}?recursive=1": {
+                "truncated": False,
+                "tree": [{"mode": "100644", "path": path} for path in requests],
+            },
+        }
+        for path, item in requests.items():
+            self.replies[f"repos/{repo}/contents/{path}?ref={self.tip}"] = self.blob(item)
+
+        errors = {}
+        self.assertEqual(
+            github.discover(self.api, self.policy, project_errors=errors),
+            {digest(self.item): (self.item, self.source)},
+        )
+        self.assertEqual(errors, {project: "Nome físico fora do âmbito de catálogo do projeto"})
+        with self.assertRaisesRegex(Invalid, "Nome físico fora do âmbito"):
+            github.discover(self.api, self.policy)
+
     def test_shared_airflow_revision_keeps_legacy_dev_and_selects_only_prd_requests(self):
         prod_path = "requests/prd/demo/writer_connect.json"
         dev_scoped_path = "requests/dev/demo/writer_connect.json"

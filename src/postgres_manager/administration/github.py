@@ -263,33 +263,44 @@ def validate_origin(api, value, policy, *, check_branch=True):
         raise Invalid("Pedido imutável diverge da decisão")
 
 
-def discover(api, policy):
+def discover_project(api, policy, project, origin, snapshots):
+    repo = origin["repository"]
+    reader = consumer_reader(api, policy, repo)
+    commit = tracking_tip(reader, origin)
+    if "airflow_deployment" in origin:
+        commit = selected_airflow_revision(api, policy, reader, origin, commit, snapshots)
+        if commit is None:
+            return {}
+    tree = reader.get(f"repos/{repo}/git/trees/{commit}?recursive=1")
+    if tree["truncated"]:
+        raise GitHubError("Árvore Git truncada")
+    prefix = request_prefix(policy, project)
+    found = {}
+    for entry in tree["tree"]:
+        path = entry["path"]
+        if not (path.startswith(prefix) and path.endswith(".json")):
+            continue
+        if entry["mode"] != "100644" or "/" in path.removeprefix(prefix):
+            raise Invalid("Pedido tem de ser um ficheiro regular no diretório canónico")
+        source = {"repository": repo, "commit": commit, "path": path}
+        value = remote_request(reader, source, policy=policy)
+        if "airflow_deployment" in origin and value["kind"] in DEDICATED:
+            raise Invalid("Operação administrativa não pode vir de um deploy Airflow")
+        found[digest(value)] = (value, source)
+    return found
+
+
+def discover(api, policy, *, project_errors=None):
     require_private_catalog_authority(api, policy)
     found = {}
     snapshots = {}
     for project, origin in sorted(policy["projects"].items()):
-        repo = origin["repository"]
-        reader = consumer_reader(api, policy, repo)
-        commit = tracking_tip(reader, origin)
-        if "airflow_deployment" in origin:
-            commit = selected_airflow_revision(api, policy, reader, origin, commit, snapshots)
-            if commit is None:
-                continue
-        tree = reader.get(f"repos/{repo}/git/trees/{commit}?recursive=1")
-        if tree["truncated"]:
-            raise GitHubError("Árvore Git truncada")
-        prefix = request_prefix(policy, project)
-        for entry in tree["tree"]:
-            path = entry["path"]
-            if not (path.startswith(prefix) and path.endswith(".json")):
-                continue
-            if entry["mode"] != "100644" or "/" in path.removeprefix(prefix):
-                raise Invalid("Pedido tem de ser um ficheiro regular no diretório canónico")
-            source = {"repository": repo, "commit": commit, "path": path}
-            value = remote_request(reader, source, policy=policy)
-            if "airflow_deployment" in origin and value["kind"] in DEDICATED:
-                raise Invalid("Operação administrativa não pode vir de um deploy Airflow")
-            found[digest(value)] = (value, source)
+        try:
+            found.update(discover_project(api, policy, project, origin, snapshots))
+        except Invalid as error:
+            if project_errors is None:
+                raise
+            project_errors[project] = str(error)
     return found
 
 
