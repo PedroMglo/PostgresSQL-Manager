@@ -151,7 +151,8 @@ def requests(api, policy, snapshot, issue):
     _, decisions = load_tree(policy)
     if api.get(f"repos/{policy['repository']}/branches/main")["commit"]["sha"] != snapshot:
         raise Invalid("Revisão administrativa desatualizada")
-    found = discover(api, policy)
+    project_errors = {}
+    found = discover(api, policy, project_errors=project_errors)
     known = publish(api, policy, found)
     writer_token = os.environ.get("DECISION_TOKEN")
     if writer_token:
@@ -167,8 +168,11 @@ def requests(api, policy, snapshot, issue):
             "discovered": len(found),
             "canonical_issues": len(known),
             "decision_prs_enabled": bool(writer_token),
+            "blocked_projects": project_errors,
         }
     )
+    if project_errors:
+        raise Invalid("Descoberta incompleta nos projetos registados")
 
 
 def verify_authority_snapshot(api, policy, snapshot):
