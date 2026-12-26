@@ -366,6 +366,12 @@ def main(argv=None):
         provision.add_argument("--main-sha", required=True)
         if command == "execute-sealed-provisioning":
             provision.add_argument("--manifest-sha", required=True)
+    reporting = sub.add_parser("report-sealed-provisioning")
+    reporting.add_argument("manifest")
+    reporting.add_argument("--main-sha", required=True)
+    reporting.add_argument("--manifest-sha", required=True)
+    reporting.add_argument("--incident", required=True)
+    reporting.add_argument("--incident-sha", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "shadow":
@@ -459,6 +465,23 @@ def main(argv=None):
             )
             print_changes(dict(Counter(state["status"] for state in states.values())))
             return int(reconciliation_failed(states))
+        if args.command == "report-sealed-provisioning":
+            from pathlib import Path
+
+            from .sealed_reporting import report_sealed_provisioning
+
+            print_changes(
+                report_sealed_provisioning(
+                    api_client(),
+                    policy,
+                    Path(args.manifest),
+                    args.main_sha,
+                    args.manifest_sha,
+                    Path(args.incident),
+                    args.incident_sha,
+                )
+            )
+            return 0
         if args.command == "preflight-sealed-security":
             from pathlib import Path
 

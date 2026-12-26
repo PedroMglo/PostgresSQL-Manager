@@ -5,12 +5,23 @@ on:
       operation:
         description: Operação administrativa aprovada
         type: choice
-        options: [deploy-release, adopt-catalog, stage-security, execute-maintenance, execute-sealed-provisioning, execute-sealed-security]
+        options:
+          - deploy-release
+          - adopt-catalog
+          - stage-security
+          - execute-maintenance
+          - execute-sealed-provisioning
+          - execute-sealed-security
+          - report-sealed-provisioning
         required: true
       request_sha256:
         description: SHA-256 do pedido aprovado ou do ficheiro privado da operação selada
         type: string
         required: true
+      incident_sha256:
+        description: SHA-256 canónico do incidente privado para report-sealed-provisioning
+        type: string
+        required: false
 permissions:
   contents: read
   actions: read
@@ -22,7 +33,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: inputs.operation != 'execute-sealed-provisioning' && inputs.operation != 'execute-sealed-security' && github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected && vars.POSTGRES_MANAGER_ENABLED == 'true'
+    if: >-
+      github.event.repository.private && github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.POSTGRES_MANAGER_ENABLED == 'true' &&
+      (inputs.operation == 'deploy-release' || inputs.operation == 'adopt-catalog' ||
+      inputs.operation == 'stage-security' || inputs.operation == 'execute-maintenance')
     runs-on: [self-hosted, linux, postgresql-manager]
     environment: postgresql
     timeout-minutes: 20
@@ -94,3 +109,52 @@ jobs:
           PGMANAGER_CODE_ROOT: ${{ steps.code.outputs.root }}
           REQUEST_SHA256: ${{ inputs.request_sha256 }}
           OPERATION: ${{ inputs.operation }}
+  sealed-reporting:
+    if: >-
+      inputs.operation == 'report-sealed-provisioning' && github.event.repository.private &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 &&
+      vars.POSTGRES_MANAGER_ENABLED == 'true' && vars.POSTGRES_SEALED_REPORTING_ENABLED == 'true' &&
+      vars.POSTGRES_SEALED_PROVISIONING_ENABLED != 'true' && vars.POSTGRES_SEALED_SECURITY_ENABLED != 'true'
+    runs-on: [self-hosted, linux, postgresql-manager]
+    environment: postgresql
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: code
+        uses: ./.github/actions/manager-code
+        with:
+          use-local: 'true'
+      - shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REQUEST_SHA256" =~ ^[0-9a-f]{64}$ && "$INCIDENT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$PGMANAGER_SEALED_REPORT_ROOT" == /* && "$PGMANAGER_SEALED_REPORT_STATE" == /* ]]
+          public_sha=$(gh api repos/PedroMglo/PostgresSQL-Manager/branches/main \
+            --jq 'select(.protected == true) | .commit.sha')
+          [[ "$public_sha" =~ ^[0-9a-f]{40}$ ]]
+          root="${PGMANAGER_SEALED_REPORT_ROOT%/}"
+          manifest="$root/$REQUEST_SHA256/manifest.json"
+          incident="$root/incidents/$INCIDENT_SHA256.json"
+          exec timeout --signal=TERM --kill-after=15s 8m \
+            "$PGMANAGER_PYTHON" -IB "$PGMANAGER_CODE_ROOT/postgresctl" admin report-sealed-provisioning \
+            "$manifest" --main-sha "$public_sha" --manifest-sha "$REQUEST_SHA256" \
+            --incident "$incident" --incident-sha "$INCIDENT_SHA256"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONSUMER_READ_TOKEN: ${{ secrets.POSTGRES_CONSUMER_READ_TOKEN }}
+          PGMANAGER_ENABLED: ${{ vars.POSTGRES_MANAGER_ENABLED }}
+          PGMANAGER_SEALED_REPORTING_ENABLED: ${{ vars.POSTGRES_SEALED_REPORTING_ENABLED }}
+          PGMANAGER_SEALED_PROVISIONING_ENABLED: ${{ vars.POSTGRES_SEALED_PROVISIONING_ENABLED }}
+          PGMANAGER_SEALED_SECURITY_ENABLED: ${{ vars.POSTGRES_SEALED_SECURITY_ENABLED }}
+          PGMANAGER_AUTHORITY_ROOT: ${{ github.workspace }}
+          PGMANAGER_CODE_ROOT: ${{ steps.code.outputs.root }}
+          REQUEST_SHA256: ${{ inputs.request_sha256 }}
+          INCIDENT_SHA256: ${{ inputs.incident_sha256 }}

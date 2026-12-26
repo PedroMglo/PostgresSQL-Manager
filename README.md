@@ -68,6 +68,21 @@ publicação. Os pedidos de cliente selados seguem a operação
 `execute-sealed-security` no workflow privado **PostgreSQL approved operation**.
 Consulte [a pré-validação PKI e o procedimento de execução](docs/SEALED-APPROVALS.md).
 
+## Recuperação de recibos selados
+
+Quando um lote aplicado fica sem recibos, `report-sealed-provisioning`
+revalida a aprovação, o ledger, os efeitos e as referências por leitura de
+metadados. Usa a qualificação e os observadores em transações só de leitura,
+sem reaplicar o lote. O recibo representa a validade em UTC (`Z`), preservando
+o instante e a precisão do pedido.
+
+O workflow protegido usa o job `sealed-reporting` e a opção separada
+`POSTGRES_SEALED_REPORTING_ENABLED`. Guarde o lote assinado em armazenamento
+privado durável antes de o publicar. Se a publicação ficar parcial, retenha os
+recibos e reveja os issues antes de qualquer retoma. Atualize o workflow da
+autoridade e o pin do executor pelo fluxo de revisão protegida.
+Consulte o [contrato de aprovações seladas](docs/SEALED-APPROVALS.md).
+
 ## Credenciais GitHub da autoridade
 
 O leitor de consumidores privados e o writer de decisões são identidades distintas:

@@ -524,13 +524,23 @@ def create_decision_pr(api, writer, policy, value, snapshot):
     )
 
 
-def report(api, policy, grant, state, envelope=None):
+def report(api, policy, grant, state, envelope=None, *, receipt_first=False):
     root = f"repos/{policy['repository']}"
     path = f"{root}/issues/{grant['issue']}"
     issue = api.get(path)
     assert_ticket(issue, grant)
     status = state["status"]
-    state_label = apply_labels(api, root, issue, status)
+    if receipt_first:
+        labels = {row["name"] for row in issue["labels"] if row["name"].startswith("pg-state:")}
+        if (
+            status != "VERIFIED"
+            or not envelope
+            or issue["state"] != "open"
+            or labels != {"pg-state:AWAITING_APPROVAL"}
+        ):
+            raise Invalid("Relatório de recuperação exige pedido em espera e recibo verificado")
+    else:
+        state_label = apply_labels(api, root, issue, status)
     stable = f"<!-- postgres-status:v1 {grant['request_sha256']} -->"
     lines = [stable, f"Estado `{status}` · PRE `{state['pre']}` · POST `{state['post']}`."]
     if status == "REVOKED" and (withdrawal := grant.get("withdrawal_proof")):
@@ -564,7 +574,11 @@ def report(api, policy, grant, state, envelope=None):
     if not existing:
         api.send("POST", path + "/comments", {"body": body})
     elif existing["body"] != body:
+        if receipt_first:
+            raise Invalid("Pedido já contém outro relatório canónico")
         api.send("PATCH", f"{root}/issues/comments/{existing['id']}", {"body": body})
+    if receipt_first:
+        state_label = apply_labels(api, root, issue, status)
     if (
         status == "VERIFIED"
         and envelope
