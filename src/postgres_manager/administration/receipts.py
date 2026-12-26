@@ -154,7 +154,13 @@ def payload(sha, grant, state, policy, revision, run, now, *, system_identifier=
         value["adoption_commit"] = grant["adoption_commit"]
     deadline = state.get("expires_at", item.get("expires_at"))
     if deadline is not None:
-        if datetime.fromisoformat(deadline) <= now:
+        try:
+            expiry = datetime.fromisoformat(deadline)
+        except (TypeError, ValueError):
+            raise Invalid("Prazo do recibo inválido") from None
+        if expiry.tzinfo is None:
+            raise Invalid("Prazo do recibo exige timezone explícito")
+        if expiry <= now:
             raise Invalid("A autorização expirou antes da emissão do recibo")
-        value["expires_at"] = deadline
+        value["expires_at"] = expiry.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     return value
